@@ -74,4 +74,4 @@ Knowledge bases, Wiki, and user skills have been removed from Sidet:
 ## 7. License and contact
 
 - Sidet is released under the MIT License; the source is public in the [GitHub repository](https://github.com/jiaoyingxing/sidet). Building locally requires Node.js 20+: run `npm ci`, then `npm run build`. See [LICENSE](./LICENSE) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for terms and third-party notices.
-- Bugs, reproducible issues, and feature requests: [GitHub Issues](https://github.com/jiaoyingxing/sidet/issues). Community and product updates: search Xiaohongshu (小红书) for **焦应行** 🔍
+- Bugs, reproducible issues, and feature requests: [GitHub Issues](https://github.com/jiaoyingxing/sidet/issues). Community and product updates: search RedNote for **焦应行** 🔍
