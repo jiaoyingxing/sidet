@@ -2,6 +2,7 @@ import { App, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import {
   CHAT_VIEW_ICON,
   CHAT_VIEW_TYPE,
+  HOME_PINNED_COMMAND_LIMIT,
   MAX_AGENT_TOOL_RESULT_CHARS,
   MAX_AGENT_TOOL_ROUNDS,
   PROVIDER_CONTEXT_CHARS_PER_TOKEN,
@@ -85,10 +86,14 @@ import { SimpleListeners } from "../shared/events";
 import {
   buildResolvedModelConfigMap
 } from "../settings/model-configs";
+import { normalizeHomePinnedCommands } from "../settings/model";
 import { ChatDraftIntake } from "./chat-draft-intake";
 import { createAgentToolStepPresenter } from "./agent-tool-step-presenter";
 import { createFreshChatLeafState } from "./chat-leaf-state";
-import { normalizeHomeCommandSourceLabel } from "./home-pinned-command";
+import {
+  normalizeHomeCommandDisplayName,
+  normalizeHomeCommandSourceLabel
+} from "./home-pinned-command";
 import {
   ChatLeafRuntime,
   type SetComposerDraftOptions
@@ -97,7 +102,6 @@ import { syncLeafHeaderTitle } from "./leaf-header";
 import { WorkspaceLeafNavigation } from "./workspace-leaf-navigation";
 import { WorkspaceConversationActions } from "./workspace-conversation-actions";
 import { WorkspaceNativeNewTabTakeover } from "./workspace-native-new-tab-takeover";
-import { WorkspaceNewTabEmptyStateEnhancer } from "./new-tab-empty-state-enhancer";
 import { applyWebSearchEnabled } from "./chat-leaf-mode-rules";
 import {
   resolveConversationModelDisplayName as resolveModelDisplayName,
@@ -157,7 +161,11 @@ interface SendMessageFromLeafOptions {
 
 export interface HomePinnedCommandInfo {
   commandId: string;
+  /** 图标下方实际显示的名字（含用户自定义名）。 */
   label: string;
+  /** 未自定义时显示的名字：重命名弹窗拿它做占位与「恢复默认」判据。 */
+  defaultLabel: string;
+  labelOverride: string;
   commandName: string;
   sourceLabel: string;
   icon: string;
@@ -199,7 +207,6 @@ export class WorkspaceController {
   private readonly leafNavigation: WorkspaceLeafNavigation;
   private readonly conversationActions: WorkspaceConversationActions;
   private readonly nativeNewTabTakeover: WorkspaceNativeNewTabTakeover;
-  private readonly newTabEmptyStateEnhancer: WorkspaceNewTabEmptyStateEnhancer;
   private readonly draftIntake: ChatDraftIntake;
   private readonly vaultToolService: VaultToolService;
 
@@ -234,7 +241,6 @@ export class WorkspaceController {
       runtime: this.chatLeafRuntime
     });
     this.nativeNewTabTakeover = new WorkspaceNativeNewTabTakeover(app, this.leafNavigation);
-    this.newTabEmptyStateEnhancer = new WorkspaceNewTabEmptyStateEnhancer(app, this.leafNavigation);
     this.vaultToolService = new VaultToolService({
       app
     });
@@ -563,15 +569,21 @@ export class WorkspaceController {
     return this.store.isConversationStreaming(conversationId);
   }
 
+  /**
+   * 停止只作用在这片叶子的对话：别的对话正在生成的回复继续跑。
+   * 叶子还没有对话（主页态）时没有可停的任务。
+   */
   stopStreamingForLeaf(leaf: WorkspaceLeaf): void {
-    if (!this.isLeafStreaming(leaf)) {
+    const conversationId = this.getChatLeafState(leaf).conversationId;
+    if (!conversationId || !this.store.isConversationStreaming(conversationId)) {
       return;
     }
-    this.session.stop();
+    this.session.stop(conversationId);
   }
 
-  async stopStreamingAndWait(): Promise<void> {
-    await this.session.stopAndWait();
+  /** 只等指定对话的生成收尾；不传时等全部（改消息 / 卸载等全局动作）。 */
+  async stopStreamingAndWait(conversationId?: string): Promise<void> {
+    await this.session.stopAndWait(conversationId);
   }
   async openWorkspace(): Promise<void> {
     await this.leafNavigation.openWorkspace();
@@ -614,8 +626,8 @@ export class WorkspaceController {
 
   async archiveConversation(conversationId: string): Promise<void> {
     await this.ensureConversationStoreReady();
-    if (this.store.isConversationStreaming(conversationId) && this.session.isStreaming()) {
-      await this.session.stopAndWait();
+    if (this.store.isConversationStreaming(conversationId)) {
+      await this.session.stopAndWait(conversationId);
     }
     await this.store.archiveConversation(conversationId);
   }
@@ -651,8 +663,8 @@ export class WorkspaceController {
 
   async deleteConversation(conversationId: string): Promise<void> {
     await this.ensureConversationStoreReady();
-    if (this.store.isConversationStreaming(conversationId) && this.session.isStreaming()) {
-      this.session.stop();
+    if (this.store.isConversationStreaming(conversationId)) {
+      this.session.stop(conversationId);
     }
 
     await this.store.deleteConversation(conversationId);
@@ -677,7 +689,7 @@ export class WorkspaceController {
     if (this.store.isConversationArchived(conversationId)) {
       throw new Error("已归档对话需先恢复后才能继续修改消息。");
     }
-    await this.stopStreamingAndWait();
+    await this.stopStreamingAndWait(conversationId);
     await this.store.deleteMessageAndFollowing(conversationId, messageId, {
       updateConversationOrder: options.updateConversationOrder ?? true
     });
@@ -740,7 +752,7 @@ export class WorkspaceController {
     const effectiveWebSearchEnabled = options.webSearchEnabledOverride ?? this.isWebSearchEnabled(leaf);
     if (effectiveWebSearchEnabled && trimmed.length > 0 && attachments.length === 0) {
       if (options.replaceFromMessageId) {
-        await this.stopStreamingAndWait();
+        await this.stopStreamingAndWait(conversationId);
       }
       await this.session.sendLocalAssistantTask(
         conversationId,
@@ -768,7 +780,7 @@ export class WorkspaceController {
       return;
     }
     if (options.replaceFromMessageId) {
-      await this.stopStreamingAndWait();
+      await this.stopStreamingAndWait(conversationId);
     }
     await this.session.sendLocalAssistantTask(
       conversationId,
@@ -799,6 +811,7 @@ export class WorkspaceController {
             autoWebSearch
           ),
           onVisibleContent: (chunk) => toolStepPresenter.appendVisibleContent(chunk),
+          onContentHold: (holding) => runtime.setContentHold(holding),
           onReasoning: (chunk) => runtime.appendReasoning(chunk),
           onToolStep: (step) => toolStepPresenter.handleStep(step),
           maxToolResultChars: this.resolveToolResultCharBudget(baseMessages, modelConfig),
@@ -946,6 +959,87 @@ export class WorkspaceController {
     return this.getSettings().homePinnedCommands.map((item) => this.resolveHomePinnedCommandInfo(item));
   }
 
+  isHomePinnedCommandsFull(): boolean {
+    return this.getSettings().homePinnedCommands.length >= HOME_PINNED_COMMAND_LIMIT;
+  }
+
+  /**
+   * 主页接管设置页之后的写入口（2026-12-01）：增、删、改名、换图标、排序都从
+   * 主页右键菜单发起，写完由 `saveSettings` 统一持久化并重绘主页。
+   */
+  async addHomePinnedCommand(commandId: string): Promise<void> {
+    const commands = this.getSettings().homePinnedCommands;
+    if (commands.some((command) => command.commandId === commandId)) {
+      new Notice("这个命令已经在主页上了。", 2600);
+      return;
+    }
+    if (commands.length >= HOME_PINNED_COMMAND_LIMIT) {
+      new Notice(`主页图标最多 ${HOME_PINNED_COMMAND_LIMIT} 个。`, 2600);
+      return;
+    }
+    const settings = this.getSettings();
+    settings.homePinnedCommands = normalizeHomePinnedCommands([
+      ...commands,
+      {
+        commandId,
+        labelOverride: "",
+        iconOverride: ""
+      }
+    ]);
+    await this.saveSettings();
+  }
+
+  async removeHomePinnedCommand(commandId: string): Promise<void> {
+    const settings = this.getSettings();
+    settings.homePinnedCommands = normalizeHomePinnedCommands(
+      settings.homePinnedCommands.filter((command) => command.commandId !== commandId)
+    );
+    await this.saveSettings();
+  }
+
+  async updateHomePinnedCommand(
+    commandId: string,
+    next: Partial<Pick<HomePinnedCommandSetting, "labelOverride" | "iconOverride">>
+  ): Promise<void> {
+    const settings = this.getSettings();
+    let changed = false;
+    settings.homePinnedCommands = normalizeHomePinnedCommands(
+      settings.homePinnedCommands.map((command) => {
+        if (command.commandId !== commandId) {
+          return command;
+        }
+        changed = true;
+        return {
+          ...command,
+          labelOverride: next.labelOverride ?? command.labelOverride,
+          iconOverride: next.iconOverride ?? command.iconOverride
+        };
+      })
+    );
+    if (!changed) {
+      return;
+    }
+    await this.saveSettings();
+  }
+
+  /** 移动模式落点：只重排现役条目，缺失的 commandId 直接忽略。 */
+  async reorderHomePinnedCommands(commandIds: string[]): Promise<void> {
+    const settings = this.getSettings();
+    const commands = settings.homePinnedCommands;
+    const commandById = new Map(commands.map((command) => [command.commandId, command]));
+    const nextCommands = commandIds
+      .map((commandId) => commandById.get(commandId))
+      .filter((command): command is HomePinnedCommandSetting => Boolean(command));
+    if (nextCommands.length !== commands.length) {
+      return;
+    }
+    if (nextCommands.every((command, index) => command.commandId === commands[index]?.commandId)) {
+      return;
+    }
+    settings.homePinnedCommands = nextCommands;
+    await this.saveSettings();
+  }
+
   async executeHomePinnedCommand(commandId: string): Promise<void> {
     const registry = this.getCommandRegistry();
     const command = getRegistryCommand(registry, commandId);
@@ -991,7 +1085,6 @@ export class WorkspaceController {
     this.activeContext.rememberActiveMarkdownSource();
     this.cleanupDetachedChatLeaves();
     this.nativeNewTabTakeover.scheduleRecovery();
-    this.newTabEmptyStateEnhancer.scheduleRefresh(6);
   }
 
   handleLayoutChange(): void {
@@ -999,7 +1092,6 @@ export class WorkspaceController {
     this.cleanupDetachedChatLeaves();
     this.leafNavigation.dedupeBrowserLeaves();
     this.nativeNewTabTakeover.scheduleRecovery();
-    this.newTabEmptyStateEnhancer.scheduleRefresh(6);
     this.workspaceListeners.emit();
   }
 
@@ -1010,7 +1102,6 @@ export class WorkspaceController {
       this.chatLeafRuntime.rememberFocusedChatLeaf(activeLeaf);
     }
     this.nativeNewTabTakeover.scheduleRecovery();
-    this.newTabEmptyStateEnhancer.scheduleRefresh(3);
     this.workspaceListeners.emit();
   }
 
@@ -1025,7 +1116,6 @@ export class WorkspaceController {
   destroy(): void {
     this.chatLeafRuntime.destroy();
     this.nativeNewTabTakeover.destroy();
-    this.newTabEmptyStateEnhancer.dispose();
   }
 
   private async ensureConversationStoreReady(): Promise<void> {
@@ -1129,7 +1219,9 @@ export class WorkspaceController {
     autoWebSearch: AutoWebSearchContext
   ): Promise<AgentToolExecutionResult> {
     if (invocation.tool !== "web_research") {
-      return this.vaultToolService.execute(invocation);
+      const result = await this.vaultToolService.execute(invocation);
+      this.commitNoteSources(runtime, result);
+      return result;
     }
 
     const query = invocation.query?.trim() ?? "";
@@ -1379,6 +1471,24 @@ export class WorkspaceController {
     runtime.setSources(sources);
   }
 
+  /**
+   * 把本轮 vault 工具带出的笔记来源并入消息来源 footer，与网页来源
+   * 共用同一套折叠列表；命中记为摘要，实际读过升级为已读全文。
+   */
+  private commitNoteSources(runtime: LocalAssistantTaskRuntime, result: AgentToolExecutionResult): void {
+    const toolNoteSources = result.noteSources;
+    if (!toolNoteSources?.length || runtime.getAbortSignal().aborted) {
+      return;
+    }
+    runtime.addNoteSources(toolNoteSources.map((noteSource) => ({
+      title: noteSource.title,
+      kind: "note",
+      path: noteSource.path,
+      note: noteSource.snippet?.trim() || undefined,
+      readDepth: noteSource.readDepth
+    })));
+  }
+
   private resolveWebSourceHost(url: string): string {
     try {
       return new URL(url).hostname;
@@ -1426,7 +1536,10 @@ export class WorkspaceController {
             visibleContentStreamed = true;
             runtime.appendContent(chunk);
           },
-          { holdResearchProtocolPreamble: options.parseResearch === true }
+          {
+            holdResearchProtocolPreamble: options.parseResearch === true,
+            onHoldChange: (holding) => runtime.setContentHold(holding)
+          }
         )
       : null;
     const reply = await runtime.streamModelReply(messages, {
@@ -1466,6 +1579,8 @@ export class WorkspaceController {
   ): Promise<string> {
     const streamer = createDisplayableAnswerStreamer((chunk) => {
       runtime.appendContent(chunk);
+    }, {
+      onHoldChange: (holding) => runtime.setContentHold(holding)
     });
     const reply = await runtime.streamModelReply(messages, {
       webSearchMode: "off",
@@ -1534,9 +1649,14 @@ export class WorkspaceController {
     const commandInfo = resolveRegisteredCommand(this.app, item.commandId);
     const commandName = commandInfo?.name ?? item.commandId;
     const sourceLabel = normalizeHomeCommandSourceLabel(commandInfo?.source.label ?? "");
+    // 图标下方使用真实命令名（2026-11-30 主页替代空白页后默认为「新建笔记」
+    // 「快速切换」一类动作名），并清掉与来源重复的模块名前缀；来源标签只留在悬停提示。
+    const displayName = normalizeHomeCommandDisplayName(commandName, sourceLabel);
     return {
       commandId: item.commandId,
-      label: item.labelOverride || sourceLabel || commandName,
+      label: item.labelOverride || displayName,
+      defaultLabel: displayName,
+      labelOverride: item.labelOverride,
       commandName,
       sourceLabel,
       icon: item.iconOverride || commandInfo?.icon || "command",

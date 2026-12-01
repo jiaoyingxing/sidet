@@ -188,26 +188,81 @@ async function main() {
     total: 3,
     fullCount: 1,
     summaryCount: 2,
+    noteSummaryCount: 0,
+    webSummaryCount: 2,
     label: "1 篇已读全文 · 2 条摘要"
   });
   assert.deepEqual(module.getSourceSummary([fullSource]), {
     total: 1,
     fullCount: 1,
     summaryCount: 0,
+    noteSummaryCount: 0,
+    webSummaryCount: 0,
     label: "1 篇已读全文"
   });
   assert.deepEqual(module.getSourceSummary([summarySource, unmarkedSource]), {
     total: 2,
     fullCount: 0,
     summaryCount: 2,
+    noteSummaryCount: 0,
+    webSummaryCount: 2,
     label: "2 条摘要 · 未逐页核对"
   });
   assert.deepEqual(module.getSourceSummary([]), {
     total: 0,
     fullCount: 0,
     summaryCount: 0,
+    noteSummaryCount: 0,
+    webSummaryCount: 0,
     label: ""
   });
+
+  const noteHit = { title: "周报", kind: "note", path: "notes/周报.md", readDepth: "summary" };
+  const noteRead = { title: "草稿", kind: "note", path: "草稿.md", readDepth: "full" };
+  assert.deepEqual(
+    module.getSourceSummary([noteHit]).label,
+    "1 条命中 · 未读全文",
+    "note-only summary sources should read as hits, not web summaries"
+  );
+  assert.deepEqual(
+    module.getSourceSummary([noteHit, summarySource]).label,
+    "2 条摘要与命中 · 未核对全文",
+    "mixed web and note summaries should merge the wording"
+  );
+  assert.deepEqual(
+    module.getSourceSummary([noteRead, noteHit]).label,
+    "1 篇已读全文 · 1 条命中"
+  );
+
+  assert.deepEqual(module.describeMessageSource(fullSource), {
+    isNote: false,
+    title: "全文",
+    link: "[全文](https://a.example)",
+    host: ""
+  });
+  const webWithHost = { title: "页[面]", url: "https://a.example/x", host: "a.example" };
+  assert.deepEqual(module.describeMessageSource(webWithHost), {
+    isNote: false,
+    title: "页［面］",
+    link: "[页［面］](https://a.example/x)",
+    host: "a.example"
+  });
+  assert.deepEqual(module.describeMessageSource(noteHit), {
+    isNote: true,
+    title: "周报",
+    link: "周报",
+    host: "notes"
+  });
+  assert.deepEqual(module.describeMessageSource(noteRead), {
+    isNote: true,
+    title: "草稿",
+    link: "草稿",
+    host: ""
+  }, "a vault-root note should not show a directory");
+
+  assert.equal(module.describeSourceReadDepth(fullSource), "（已读全文）");
+  assert.equal(module.describeSourceReadDepth(summarySource), "（仅摘要）");
+  assert.equal(module.describeSourceReadDepth(noteHit), "（仅命中）");
 
   assert.deepEqual(module.splitCitationSegments("甲[1]乙[2]丙", 2), [
     { type: "text", text: "甲" },

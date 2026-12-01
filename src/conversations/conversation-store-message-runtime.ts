@@ -19,8 +19,8 @@ interface ConversationStoreMessageRuntimeOptions {
   requireMessage: (conversation: ConversationRecord, messageId: string) => MessageRecord;
   saveImmediately: (conversationId: string) => Promise<void>;
   scheduleSave: (conversationId: string) => void;
-  getStreamingConversationId: () => string | null;
-  setStreamingConversationId: (conversationId: string | null) => void;
+  getStreamingConversationId: (conversationId: string) => boolean;
+  setConversationStreaming: (conversationId: string, streaming: boolean) => void;
   emitStoreChange: () => void;
   emitAssistantChunk: (event: {
     conversationId: string;
@@ -28,6 +28,8 @@ interface ConversationStoreMessageRuntimeOptions {
     segment: "content" | "reasoning" | "meta";
     text: string;
   }) => void;
+  /** 生成收尾 / 失败时清掉"正在压协议块"的瞬态标记。 */
+  clearContentHold?: (messageId: string) => void;
 }
 
 function clampAnswerVariantIndex(index: number | undefined, totalVersions: number): number {
@@ -120,8 +122,12 @@ export class ConversationStoreMessageRuntime {
       conversation.title = buildConversationTitle(text);
     }
     conversation.updatedAt = now();
-    await this.options.saveImmediately(conversationId);
+    // 先通知渲染再落盘：写盘在 iPhone 上要等整个会话 JSON 落文件，叠加
+    // iCloud 与 WebView 文件系统开销后可能明显晚于一次绘制，会让用户消息
+    // 气泡等到键盘都沉下去才出现（2026-11-29 用户反馈）。内存态此时已就绪，
+    // 界面可以立即显示；持久化仍在同一个调用内完成并等待。
     this.options.emitStoreChange();
+    await this.options.saveImmediately(conversationId);
     return message;
   }
 
@@ -163,9 +169,11 @@ export class ConversationStoreMessageRuntime {
 
     conversation.messages.push(message);
     conversation.updatedAt = now();
-    this.options.setStreamingConversationId(conversationId);
-    await this.options.saveImmediately(conversationId);
+    this.options.setConversationStreaming(conversationId, true);
+    // 与 appendUserMessage 同口径：占位气泡先上屏，再等落盘。用户消息与
+    // assistant 占位是发送后连续两次写入，都等写盘会让两次延迟叠加。
     this.options.emitStoreChange();
+    await this.options.saveImmediately(conversationId);
     return message;
   }
 
@@ -298,7 +306,8 @@ export class ConversationStoreMessageRuntime {
     message.status = "done";
     message.errorText = undefined;
     conversation.updatedAt = now();
-    this.options.setStreamingConversationId(null);
+    this.options.setConversationStreaming(conversationId, false);
+    this.options.clearContentHold?.(messageId);
     await this.options.saveImmediately(conversationId);
     this.options.emitStoreChange();
   }
@@ -312,7 +321,8 @@ export class ConversationStoreMessageRuntime {
       message.text = errorText;
     }
     conversation.updatedAt = now();
-    this.options.setStreamingConversationId(null);
+    this.options.setConversationStreaming(conversationId, false);
+    this.options.clearContentHold?.(messageId);
     await this.options.saveImmediately(conversationId);
     this.options.emitStoreChange();
   }
@@ -374,7 +384,7 @@ export class ConversationStoreMessageRuntime {
     conversation.messages = conversation.messages.filter((message) => message.id !== messageId);
     this.pruneContextSummary(conversation);
     conversation.updatedAt = now();
-    this.options.setStreamingConversationId(null);
+    this.options.setConversationStreaming(conversationId, false);
     await this.options.saveImmediately(conversationId);
     this.options.emitStoreChange();
   }
@@ -449,8 +459,8 @@ export class ConversationStoreMessageRuntime {
     conversation.messages = nextMessages;
     this.pruneContextSummary(conversation);
 
-    if (this.options.getStreamingConversationId() === conversationId) {
-      this.options.setStreamingConversationId(null);
+    if (this.options.getStreamingConversationId(conversationId)) {
+      this.options.setConversationStreaming(conversationId, false);
     }
 
     if (

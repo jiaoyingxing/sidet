@@ -19,6 +19,18 @@ const META_PANEL_BODY_SELECTOR = ".sidet-message-meta-panel-body";
 const META_PANEL_LABEL_SELECTOR = ".sidet-message-meta-panel-label";
 const MESSAGE_LINK_SELECTOR = "a[href]";
 
+/**
+ * 消息内自己带滚动条的阅读区：过程面板展开体、来源 footer、写入卡差异区。
+ *
+ * 这些区域限高内滚，用户在里面翻阅时事件会冒泡到聊天滚动宿主。聊天据此
+ * 判断"用户正在读消息内部"，而不是在滚页面。
+ */
+const INNER_SCROLL_SURFACE_SELECTOR = [
+  META_PANEL_BODY_SELECTOR,
+  ".sidet-answer-sources-body",
+  ".sidet-agent-action-diff"
+].join(", ");
+
 export interface AssistantMetaPanelParts {
   iconEl: Element | null;
   previewEl: Element | null;
@@ -65,4 +77,17 @@ export function findAssistantMetaPanelParts(root: ParentNode): AssistantMetaPane
 
 export function findAssistantLinks(root: ParentNode): HTMLAnchorElement[] {
   return Array.from(root.querySelectorAll<HTMLAnchorElement>(MESSAGE_LINK_SELECTOR));
+}
+
+/**
+ * `node` 是否落在消息内部的可滚动阅读区（含自身）。
+ *
+ * 用结构判断而不是 `instanceof Element`：这里只需要向上找祖先，而事件目标
+ * 可能是文本节点或跨窗口 / 跨 realm 的元素，类型收窄反而会漏判或抛错。
+ */
+export function isInsideInnerScrollSurface(node: EventTarget | null): boolean {
+  if (!node || typeof (node as Element).closest !== "function") {
+    return false;
+  }
+  return (node as Element).closest(INNER_SCROLL_SURFACE_SELECTOR) !== null;
 }

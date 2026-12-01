@@ -1,12 +1,21 @@
 import { App, FuzzySuggestModal, getIconIds, setIcon, type FuzzyMatch } from "obsidian";
 import { getRegisteredCommands, type RegisteredCommandInfo } from "../commands/command-registry";
-import { compareHomeCommandOptions, isHomeLauncherCommand } from "./home-command-rules";
+import {
+  compareHomeCommandOptions,
+  isHomeLauncherCommand,
+  isHomePinnedCommand
+} from "./home-command-rules";
 
 type CommandOption = RegisteredCommandInfo;
 
 interface HomeCommandPickerModalOptions {
   placeholder?: string;
   emptyStateText?: string;
+  /**
+   * 是否排除「新建标签页」这类只会回到主页的自身命令。主页图标区排除（放上去是死
+   * 图标）；URL 启动列表不排除，那里它仍是启动主页的正常入口。
+   */
+  excludeSelfReferentialCommands?: boolean;
 }
 
 interface IconOption {
@@ -25,13 +34,20 @@ export class HomeCommandPickerModal extends FuzzySuggestModal<CommandOption> {
     super(app);
     this.setPlaceholder(options.placeholder ?? "搜索主页功能、插件名或 ID");
     this.emptyStateText = options.emptyStateText ?? "没有可添加的主页快捷方式";
-    this.limit = 80;
+    this.excludeSelfReferentialCommands = options.excludeSelfReferentialCommands ?? true;
+    // 不截断：用户不输入关键词时也要能一路翻到列表末尾（2026-11-30 反馈“翻不到”）。
+    this.limit = 0;
   }
 
+  private readonly excludeSelfReferentialCommands: boolean;
+
   override getItems(): CommandOption[] {
+    const acceptsCommand = this.excludeSelfReferentialCommands
+      ? isHomePinnedCommand
+      : isHomeLauncherCommand;
     return getRegisteredCommands(this.app)
       .filter((command) => !this.excludedCommandIds.has(command.id))
-      .filter(isHomeLauncherCommand)
+      .filter(acceptsCommand)
       .sort(compareHomeCommandOptions);
   }
 
@@ -82,7 +98,8 @@ export class HomeIconPickerModal extends FuzzySuggestModal<IconOption> {
     ];
     this.setPlaceholder("搜索 Obsidian 图标");
     this.emptyStateText = "没有匹配的图标";
-    this.limit = 80;
+    // 图标合计约一千个：不输入也要能滚动浏览完整列表（同上）。
+    this.limit = 0;
   }
 
   override getItems(): IconOption[] {

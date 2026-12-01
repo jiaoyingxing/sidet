@@ -50,7 +50,7 @@ interface CommunityPluginsLike {
 interface InternalPluginLike {
   name?: string;
   manifest?: PluginManifestLike;
-  instance?: PluginInstanceLike;
+  instance?: PluginInstanceLike & { name?: string };
 }
 
 interface InternalPluginsLike {
@@ -291,7 +291,6 @@ function resolveCommandSource(app: App, commandId: string): CommandSourceInfo {
       author: internalManifest.author
     };
   }
-
   if (CORE_COMMAND_LABELS[prefix]) {
     return {
       type: "core",
@@ -320,12 +319,22 @@ function getInternalPluginManifest(app: App, pluginId: string): PluginManifestLi
     internalPlugins?: InternalPluginsLike;
   };
   const internalPlugin = appWithInternalPlugins.internalPlugins?.plugins?.[pluginId];
+  const localizedName = typeof internalPlugin?.instance?.name === "string"
+    ? internalPlugin.instance.name.trim()
+    : "";
   return internalPlugin?.manifest ?? internalPlugin?.instance?.manifest ?? (
     internalPlugin?.name
       ? {
           id: pluginId,
           name: internalPlugin.name
         }
-      : null
+      : localizedName
+        ? {
+            id: pluginId,
+            // 核心插件通常没有 manifest；宿主本地化名（如「文件列表」「快速切换」）
+            // 比裸模块 id 更适合作为来源标签显示。
+            name: localizedName
+          }
+        : null
   );
 }

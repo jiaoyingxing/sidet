@@ -27,6 +27,7 @@ import { ChatViewInlineSuggests } from "./chat-view-inline-suggests";
 import { ChatViewMessageActions } from "./chat-view-message-actions";
 import { ChatViewAssistantActions } from "./chat-view-assistant-actions";
 import { ChatViewAssistantRendering } from "./chat-view-assistant-rendering";
+import { isInsideInnerScrollSurface } from "./assistant-message-dom";
 import { hasPartialErrorContent } from "./chat-view-answer-presentation";
 import { ChatViewSourceModal, type AnswerSourceTarget } from "./chat-view-source-modal";
 import { ChatViewMobileComposer } from "./chat-view-mobile-composer";
@@ -36,13 +37,8 @@ import {
 } from "./chat-view-mobile-input-probe";
 import { ChatViewContextIntake } from "./chat-view-context-intake";
 import { ChatViewDraftRuntime } from "./chat-view-draft-runtime";
-import {
-  CHAT_HOME_CAPABILITY_LABELS,
-  renderChatHome,
-  setChatHomeCapabilitySelected,
-  type ChatHomeCapability,
-  type ChatHomeCapabilityId
-} from "./chat-home";
+import { renderChatHome } from "./chat-home";
+import type { HomeCommandMoveRuntime } from "./home-command-move-runtime";
 import {
   ChatViewConversationRuntime,
   type ChatViewScrollIntent
@@ -117,7 +113,7 @@ function roundMobileHomeDiagnosticNumber(value: number): number {
  * ChatView 是聊天页壳，不是所有 UI 状态的容器。阅读顺序：
  * 1. 视图生命周期 / 叶子状态：ensureViewReady、renderViewState、handleLeafStateChange、onClose。
  * 2. 消息区 / 滚动：assistantRendering、getScrollHost、updatePinnedToBottom、syncScrollAffordances。
- * 3. 主页展示态：renderHome、buildHomeCapabilities、homeComposerSlotEl、syncHomeComposerPosition。
+ * 3. 主页展示态：renderHome、homeComposerSlotEl、homeMiniCommandRowEl、syncHomeComposerPosition。
  * 4. Composer / 发送：draftRuntime、contextIntake、mobileComposer、syncComposer*。
  * 5. 菜单 / 浮层：openModelMenu、closeChatMenus、composerModal。
  * 6. 移动输入 / 诊断：chat-view-mobile-* helper；mobileHome* 字段只服务诊断与锚点。
@@ -164,8 +160,9 @@ export class ChatView extends ItemView {
   private composerResizeObserver: ResizeObserver | null = null;
   private messageListResizeObserver: ResizeObserver | null = null;
   private homeComposerSlotEl: HTMLDivElement | null = null;
-  private homeCapabilityRowEl: HTMLDivElement | null = null;
-  private homeCapabilityEls = new Map<ChatHomeCapabilityId, HTMLDivElement>();
+  private homeMiniCommandRowEl: HTMLDivElement | null = null;
+  /** 主页移动模式运行时：主页重绘 / 视图关闭时 dispose，避免监听留在旧 DOM 上。 */
+  private homeMoveRuntime: HomeCommandMoveRuntime | null = null;
   private homeComposerPositionFrame: number | null = null;
   private mobileHomeWorkspaceAnchor: MobileHomeRestGeometry | null = null;
   private mobileHomeLifecycleDiagnosticFrame: number | null = null;
@@ -288,6 +285,7 @@ export class ChatView extends ItemView {
       getMessagesListEl: () => this.messagesListEl,
       renderConversation: () => this.renderConversation(),
       setPlainMessageContent: (contentEl, text) => this.setPlainMessageContent(contentEl, text),
+      isAssistantContentHeld: (messageId) => this.controller.store.isAssistantContentHeld(messageId),
       renderMarkdown: (parentEl, markdown) => this.renderAnswerMarkdown(parentEl, markdown),
       renderInlineToolAction: (parentEl, conversation, message) =>
         this.assistantActions.renderInlineToolAction(parentEl, conversation, message),
@@ -530,8 +528,9 @@ export class ChatView extends ItemView {
     this.cancelHomeComposerPositionSync();
     this.homeComposerSlotEl = null;
     this.mobileHomeWorkspaceAnchor = null;
-    this.homeCapabilityRowEl = null;
-    this.homeCapabilityEls.clear();
+    this.homeMiniCommandRowEl = null;
+    this.homeMoveRuntime?.dispose();
+    this.homeMoveRuntime = null;
     this.contextIntake.release();
     this.messageActions.closeMessageMenu();
     this.closeModelMenu();
@@ -779,61 +778,11 @@ export class ChatView extends ItemView {
   }
 
   private renderHome(parentEl: HTMLElement): HTMLDivElement {
-    const result = renderChatHome(parentEl, this.controller, {
-      capabilities: this.buildHomeCapabilities()
-    });
-    this.homeCapabilityRowEl = result.capabilityRowEl;
-    this.homeCapabilityEls = result.capabilityEls;
+    this.homeMoveRuntime?.dispose();
+    const result = renderChatHome(parentEl, this.controller);
+    this.homeMiniCommandRowEl = result.miniCommandRowEl;
+    this.homeMoveRuntime = result.moveRuntime;
     return result.composerSlotEl;
-  }
-
-  private buildHomeCapabilities(): ChatHomeCapability[] {
-    return [
-      {
-        id: "web-clipping",
-        label: CHAT_HOME_CAPABILITY_LABELS["web-clipping"],
-        icon: "clipboard",
-        selected: this.isHomeCapabilitySelected("web-clipping"),
-        onSelect: (anchorEl) => {
-          if (this.isHomeCapabilitySelected("web-clipping")) {
-            this.contextIntake.clearDraftWebpageAttachments();
-            this.finishHomeCapabilityToggle(anchorEl);
-            return;
-          }
-          this.contextIntake.openWebpageAttachmentPicker();
-        }
-      },
-      {
-        id: "web-search",
-        label: CHAT_HOME_CAPABILITY_LABELS["web-search"],
-        icon: "globe",
-        selected: this.isHomeCapabilitySelected("web-search"),
-        onSelect: (anchorEl) => {
-          if (this.isHomeCapabilitySelected("web-search")) {
-            this.controller.setWebSearchEnabled(this.leaf, false);
-          } else {
-            this.controller.setWebSearchEnabled(this.leaf, true);
-          }
-          this.finishHomeCapabilityToggle(anchorEl);
-        }
-      }
-    ];
-  }
-
-  private finishHomeCapabilityToggle(anchorEl: HTMLElement): void {
-    // 移动端宿主可能在点击后补一次焦点，chip 会留在 focus 态；先清掉
-    // chip 自己的焦点，再把焦点交回输入框。
-    if (anchorEl.ownerDocument.activeElement === anchorEl) {
-      anchorEl.blur();
-    }
-    this.focusActiveComposerTextarea();
-  }
-
-  private isHomeCapabilitySelected(capabilityId: ChatHomeCapabilityId): boolean {
-    if (capabilityId === "web-clipping") {
-      return this.contextIntake.getDraftAttachments().some((attachment) => attachment.type === "webpage");
-    }
-    return this.controller.isWebSearchEnabled(this.leaf);
   }
 
   private setHomeComposerSlot(slotEl: HTMLDivElement | null): void {
@@ -852,7 +801,6 @@ export class ChatView extends ItemView {
     if (isHomeState) {
       this.setScrollHostTop(0);
       this.contextIntake.syncDraftAttachmentChips();
-      this.syncHomeCapabilityVisibility();
       // 新槽位必须马上有一份坐标：只排下一帧 rAF 时，后台叶子、刚创建还没
       // 拿到尺寸或 rAF 被节流都会留下空变量，composer 会按默认值落到根顶部
       // （用户 2026-11-28 反馈「+ 新建对话偶尔浮到 chip 上方」）。同步写一次，
@@ -860,8 +808,9 @@ export class ChatView extends ItemView {
       this.syncHomeComposerPosition();
       this.scheduleHomeComposerPositionSync();
     } else {
-      this.homeCapabilityRowEl = null;
-      this.homeCapabilityEls.clear();
+      this.homeMiniCommandRowEl = null;
+      this.homeMoveRuntime?.dispose();
+      this.homeMoveRuntime = null;
       this.cancelHomeComposerPositionSync();
       this.clearHomeComposerPosition();
     }
@@ -871,11 +820,11 @@ export class ChatView extends ItemView {
   }
 
   private enterMobileHomeInputState(): void {
-    const capabilityRowEl = this.homeCapabilityRowEl;
+    const miniCommandRowEl = this.homeMiniCommandRowEl;
     const composerWrapEl = this.composerWrapEl;
     if (
       !this.homeComposerSlotEl ||
-      !capabilityRowEl?.isConnected ||
+      !miniCommandRowEl?.isConnected ||
       !composerWrapEl?.isConnected ||
       !this.isPhoneLayout() ||
       !this.isMobileRuntime()
@@ -883,8 +832,8 @@ export class ChatView extends ItemView {
       return;
     }
 
-    if (capabilityRowEl.parentElement !== composerWrapEl) {
-      composerWrapEl.insertBefore(capabilityRowEl, composerWrapEl.firstChild);
+    if (miniCommandRowEl.parentElement !== composerWrapEl) {
+      composerWrapEl.insertBefore(miniCommandRowEl, composerWrapEl.firstChild);
     }
     composerWrapEl.addClass("is-home-input-state");
     this.rootEl?.addClass("is-home-input-state");
@@ -905,21 +854,21 @@ export class ChatView extends ItemView {
   }
 
   private exitMobileHomeInputState(): void {
-    const capabilityRowEl = this.homeCapabilityRowEl;
+    const miniCommandRowEl = this.homeMiniCommandRowEl;
     const composerSlotEl = this.homeComposerSlotEl;
     if (
-      capabilityRowEl &&
+      miniCommandRowEl &&
       composerSlotEl?.parentElement &&
-      capabilityRowEl.parentElement !== composerSlotEl.parentElement
+      miniCommandRowEl.parentElement !== composerSlotEl.parentElement
     ) {
       composerSlotEl.parentElement.insertBefore(
-        capabilityRowEl,
+        miniCommandRowEl,
         composerSlotEl
       );
     }
     this.composerWrapEl?.removeClass("is-home-input-state");
     this.rootEl?.removeClass("is-home-input-state");
-    // 退出输入态时 capability row 已回到主页，槽位几何就是休息态；丢掉输入期
+    // 退出输入态时迷你命令行已回到主页，槽位几何就是休息态；丢掉输入期
     // 的锚点并立刻重写一次，避免旧变量/空变量把 composer 留在 chip 上方。
     // 输入层仍激活（主页重建等）或视图尺寸为 0 时由 writer 自己拒绝。
     this.mobileHomeWorkspaceAnchor = null;
@@ -927,19 +876,6 @@ export class ChatView extends ItemView {
     this.scheduleHomeComposerPositionSync();
   }
 
-  private syncHomeCapabilityVisibility(): void {
-    if (!this.homeComposerSlotEl) {
-      return;
-    }
-    for (const [capabilityId, chipEl] of this.homeCapabilityEls) {
-      setChatHomeCapabilitySelected(
-        chipEl,
-        this.isHomeCapabilitySelected(capabilityId),
-        CHAT_HOME_CAPABILITY_LABELS[capabilityId]
-      );
-    }
-    this.scheduleHomeComposerPositionSync();
-  }
 
   private scheduleHomeComposerPositionSync(): void {
     if (!this.homeComposerSlotEl || !this.rootEl) {
@@ -1114,7 +1050,7 @@ export class ChatView extends ItemView {
   private handleAssistantChunkEvent(event: {
     conversationId: string;
     messageId: string;
-    segment: "content" | "reasoning" | "meta";
+    segment: "content" | "reasoning" | "meta" | "hold";
     text: string;
   }): void {
     this.conversationRuntime.handleAssistantChunkEvent(event);
@@ -1170,7 +1106,6 @@ export class ChatView extends ItemView {
       });
     }
     this.mobileComposer.syncInlineExpandControls();
-    this.syncHomeCapabilityVisibility();
   }
 
   private getComposerPlaceholder(): string {
@@ -1231,25 +1166,120 @@ export class ChatView extends ItemView {
       if (this.assistantRendering.handleScroll(scrollHost.scrollTop)) {
         return;
       }
+      // 走到这里说明这次位移不是我们写的：手指拖动，或松手后 WebView 仍在
+      // 推进的原生惯性。两者都算"用户还在掌控位置"，要让手势状态保活——
+      // 否则惯性只被当成一次普通滚动，跟随会立刻接手把位移反着写回去。
+      this.assistantRendering.notifyUserScrollMotion();
       this.updatePinnedToBottom();
       this.syncScrollBottomButtonVisibility();
     };
     scrollHost.addEventListener("scroll", onScroll);
-    // 展开 / 版本切换期间的布局滚动不算用户滚动；真实手势立即释放贴底锁定。
-    const releaseBottomFollowIntent = () => {
-      this.assistantRendering.releaseBottomFollowIntent();
+    // 展开 / 版本切换期间的布局滚动不算用户滚动；真实滚动立即释放贴底锁定。
+    //
+    // 手势落在消息内的可滚动阅读区（过程面板展开体 / 来源 footer / 写入卡
+    // 差异区）时不解除贴底锁，而是暂停外层自动跟随：用户在看面板里的细节，
+    // 页面不该继续被新内容推着走。离开这些区域后手势恢复原语义。
+    const markMobileFocusFollowCancelled = () => {
       if (this.mobileFocusPinnedToBottom) {
         this.mobileFocusFollowCancelled = true;
       }
     };
-    scrollHost.addEventListener("wheel", releaseBottomFollowIntent, { passive: true });
-    scrollHost.addEventListener("touchstart", releaseBottomFollowIntent, { passive: true });
-    scrollHost.addEventListener("pointerdown", releaseBottomFollowIntent);
+    const beginUserScroll = () => {
+      this.assistantRendering.releaseBottomFollowIntent();
+      markMobileFocusFollowCancelled();
+    };
+    const onWheel = (event: Event) => {
+      if (isInsideInnerScrollSurface(event.target)) {
+        this.assistantRendering.pauseBottomFollowForInnerScroll();
+        return;
+      }
+      this.assistantRendering.resumeBottomFollowAfterInnerScroll();
+      beginUserScroll();
+    };
+    scrollHost.addEventListener("wheel", onWheel, { passive: true });
+
+    // 按下本身不是滚动手势：点击展开内容 / 切换版本也会按下指针，但没有
+    // 滚动位移。按下只记录候选起点；触摸用 touchmove、鼠标 / 手写笔用
+    // pointermove 的纵向位移阈值转成真实手势，避免展开动画期间的同帧锚定
+    // 被整段跳过，底栏先被顶出去再补回来。
+    let touchStartedInsideInnerScroll = false;
+    const onTouchStart = (event: Event) => {
+      touchStartedInsideInnerScroll = isInsideInnerScrollSurface(event.target);
+      if (touchStartedInsideInnerScroll) {
+        this.assistantRendering.pauseBottomFollowForInnerScroll();
+      } else {
+        this.assistantRendering.resumeBottomFollowAfterInnerScroll();
+      }
+    };
+    const onTouchMove = () => {
+      if (touchStartedInsideInnerScroll) {
+        return;
+      }
+      beginUserScroll();
+    };
+    scrollHost.addEventListener("touchstart", onTouchStart, { passive: true });
+    scrollHost.addEventListener("touchmove", onTouchMove, { passive: true });
+
+    const onPointerDown = (event: Event) => {
+      if (isInsideInnerScrollSurface(event.target)) {
+        this.assistantRendering.pauseBottomFollowForInnerScroll();
+        return;
+      }
+      this.assistantRendering.resumeBottomFollowAfterInnerScroll();
+      const pointer = event as PointerEvent;
+      // 鼠标按在宿主本体上不是点击内容，而是按住了原生滚动条（滚动条不产生
+      // 稳定的 pointermove / pointerup）；这种按下直接让位，保留拖滚动条时
+      // 跟随立即停止的既有手感。按在消息内容上的指针仍只记候选，等位移判定。
+      if (pointer.pointerType === "mouse" && event.target === scrollHost) {
+        beginUserScroll();
+        return;
+      }
+      this.assistantRendering.armPointerScrollGesture(
+        pointer.pointerType ?? "",
+        pointer.pointerId ?? 0,
+        pointer.clientX ?? 0,
+        pointer.clientY ?? 0
+      );
+    };
+    const onPointerMove = (event: Event) => {
+      const pointer = event as PointerEvent;
+      const activated = this.assistantRendering.notifyPointerScrollMotion(
+        pointer.pointerId ?? 0,
+        pointer.clientX ?? 0,
+        pointer.clientY ?? 0,
+        pointer.buttons ?? 0
+      );
+      if (activated) {
+        markMobileFocusFollowCancelled();
+      }
+    };
+    scrollHost.addEventListener("pointerdown", onPointerDown);
+    scrollHost.addEventListener("pointermove", onPointerMove, { passive: true });
+    // 抬手是手势唯一可靠的结束信号：按住不动时静默窗口不生效，只有这里能
+    // 把控制权交回"惯性静默"那段判断。监听挂在滚动宿主上而不是 window：
+    // 触摸事件在 touchstart 目标上有隐式捕获，手指移出宿主后 touchend 仍会
+    // 回到这里；pointerup 从宿主内任意子节点冒泡上来，拖动滚动条时目标是
+    // 宿主本身。这样也不用在 window 上再加一层指针桥。pointercancel 与
+    // pointerup 同等对待——系统手势抢走触摸时不会有 pointerup。
+    const endScrollGesture = () => {
+      touchStartedInsideInnerScroll = false;
+      this.assistantRendering.endUserScrollGesture();
+    };
+    scrollHost.addEventListener("pointerup", endScrollGesture);
+    scrollHost.addEventListener("pointercancel", endScrollGesture);
+    scrollHost.addEventListener("touchend", endScrollGesture, { passive: true });
+    scrollHost.addEventListener("touchcancel", endScrollGesture, { passive: true });
     this.disposeCallbacks.push(() => {
       scrollHost.removeEventListener("scroll", onScroll);
-      scrollHost.removeEventListener("wheel", releaseBottomFollowIntent);
-      scrollHost.removeEventListener("touchstart", releaseBottomFollowIntent);
-      scrollHost.removeEventListener("pointerdown", releaseBottomFollowIntent);
+      scrollHost.removeEventListener("wheel", onWheel);
+      scrollHost.removeEventListener("touchstart", onTouchStart);
+      scrollHost.removeEventListener("touchmove", onTouchMove);
+      scrollHost.removeEventListener("pointerdown", onPointerDown);
+      scrollHost.removeEventListener("pointermove", onPointerMove);
+      scrollHost.removeEventListener("pointerup", endScrollGesture);
+      scrollHost.removeEventListener("pointercancel", endScrollGesture);
+      scrollHost.removeEventListener("touchend", endScrollGesture);
+      scrollHost.removeEventListener("touchcancel", endScrollGesture);
     });
 
     const onViewportChange = () => this.scheduleViewportSync();
@@ -1386,7 +1416,9 @@ export class ChatView extends ItemView {
       }
       this.mobileFocusPinnedToBottom = false;
       this.mobileFocusFollowCancelled = false;
-      this.assistantRendering.releaseBottomFollowIntent();
+      // 失焦不等于用户滚动：键盘随发送收起时也会走到这里。发送窗口内的
+      // 贴底意图必须保留，否则键盘聚焦下发送不会跟随（2026-11-29 iPhone 实测）。
+      this.assistantRendering.releaseBottomFollowIntentFromBlur();
     }
     this.mobileComposer.syncMobileComposerFocusState(isFocused);
   }
@@ -1609,6 +1641,9 @@ export class ChatView extends ItemView {
       return;
     }
     this.assistantRendering.holdBottomFollowIntent(1200);
+    // 展开 / 版本切换造成的生长必须同帧锚定，不能因为末条仍在流式就改走
+    // 连续跟随；窗口与意图一致，覆盖动画和异步正文补齐。
+    this.assistantRendering.holdContentGrowthAnchor(1200);
     this.assistantRendering.requestBottomFollow("smooth");
   }
 
@@ -1803,7 +1838,7 @@ export class ChatView extends ItemView {
     extras?: MobileHomeInputLifecycleExtras
   ): void {
     const composerParentEl = this.composerWrapEl?.parentElement ?? null;
-    const capabilityParentEl = this.homeCapabilityRowEl?.parentElement ?? null;
+    const miniCommandParentEl = this.homeMiniCommandRowEl?.parentElement ?? null;
     const layerEl = composerParentEl?.classList.contains(
       "sidet-mobile-composer-layer"
     )
@@ -1835,11 +1870,11 @@ export class ChatView extends ItemView {
             : composerParentEl === this.rootEl
               ? "chat-root"
               : "other",
-        capabilityParent: !capabilityParentEl
+        miniCommandParent: !miniCommandParentEl
           ? "none"
-          : capabilityParentEl === this.composerWrapEl
+          : miniCommandParentEl === this.composerWrapEl
             ? "composer-wrap"
-            : capabilityParentEl.classList.contains("sidet-home")
+            : miniCommandParentEl.classList.contains("sidet-home")
               ? "home"
               : "other"
       },
@@ -1866,8 +1901,8 @@ export class ChatView extends ItemView {
         slot: includeGeometry
           ? readMobileHomeDiagnosticRect(this.homeComposerSlotEl)
           : null,
-        capability: includeGeometry
-          ? readMobileHomeDiagnosticRect(this.homeCapabilityRowEl)
+        miniCommand: includeGeometry
+          ? readMobileHomeDiagnosticRect(this.homeMiniCommandRowEl)
           : null,
         composer: includeGeometry
           ? readMobileHomeDiagnosticRect(this.composerWrapEl)

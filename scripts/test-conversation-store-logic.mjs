@@ -29,7 +29,7 @@ async function loadBundledModule(relativePath) {
 }
 
 function createRuntimeHarness(ConversationStoreMessageRuntime, conversation) {
-  let streamingConversationId = null;
+  const streamingConversationIds = new Set();
   let saveCount = 0;
   let scheduleCount = 0;
   let storeChangeCount = 0;
@@ -57,9 +57,13 @@ function createRuntimeHarness(ConversationStoreMessageRuntime, conversation) {
     scheduleSave: () => {
       scheduleCount += 1;
     },
-    getStreamingConversationId: () => streamingConversationId,
-    setStreamingConversationId: (conversationId) => {
-      streamingConversationId = conversationId;
+    getStreamingConversationId: (conversationId) => streamingConversationIds.has(conversationId),
+    setConversationStreaming: (conversationId, streaming) => {
+      if (streaming) {
+        streamingConversationIds.add(conversationId);
+        return;
+      }
+      streamingConversationIds.delete(conversationId);
     },
     emitStoreChange: () => {
       storeChangeCount += 1;
@@ -83,11 +87,11 @@ function createRuntimeHarness(ConversationStoreMessageRuntime, conversation) {
     get chunkEvents() {
       return chunkEvents;
     },
-    get streamingConversationId() {
-      return streamingConversationId;
+    isStreaming(conversationId) {
+      return streamingConversationIds.has(conversationId);
     },
-    set streamingConversationId(value) {
-      streamingConversationId = value;
+    markStreaming(conversationId) {
+      streamingConversationIds.add(conversationId);
     }
   };
 }
@@ -193,6 +197,55 @@ function assertRepairConversationRecord(recordsModule, constantsModule) {
   );
 }
 
+async function assertAppendUserMessageEmitsBeforePersist(messageRuntimeModule) {
+  const { ConversationStoreMessageRuntime } = messageRuntimeModule;
+  const conversation = createConversation();
+  const order = [];
+  let releasePersist = () => undefined;
+  const persistGate = new Promise((resolve) => {
+    releasePersist = resolve;
+  });
+
+  const runtime = new ConversationStoreMessageRuntime({
+    requireConversation: () => conversation,
+    requireMessage: (currentConversation, messageId) =>
+      currentConversation.messages.find((item) => item.id === messageId),
+    saveImmediately: async () => {
+      order.push("persist");
+      await persistGate;
+    },
+    scheduleSave: () => undefined,
+    getStreamingConversationId: () => false,
+    setConversationStreaming: () => undefined,
+    emitStoreChange: () => {
+      order.push("emit");
+    },
+    emitAssistantChunk: () => undefined
+  });
+
+  const pending = runtime.appendUserMessage(conversation.id, "发送延迟测试");
+
+  // 写盘可能很慢（iPhone 上叠加 iCloud 与 WebView 文件系统开销）。用户消息
+  // 气泡必须先出现在界面上，不能等整个会话 JSON 落盘完成才通知渲染，
+  // 否则表现为「软键盘沉下去之后消息才出现」的延迟感。
+  // 写盘此刻仍被 gate 挡住，界面通知必须已经发生。
+  assert.deepEqual(
+    order.slice(),
+    ["emit", "persist"],
+    "the UI must be notified before the disk write can block the send"
+  );
+  assert.equal(
+    conversation.messages.length,
+    1,
+    "the message must already be in memory when the UI is notified"
+  );
+
+  releasePersist();
+  const message = await pending;
+  assert.equal(message.role, "user");
+  assert.deepEqual(order.slice(), ["emit", "persist"], "the persist must still happen after the UI update");
+}
+
 async function assertAppendUserMessageBehavior(messageRuntimeModule, recordsModule, constantsModule) {
   const { ConversationStoreMessageRuntime } = messageRuntimeModule;
   const { buildConversationTitle } = recordsModule;
@@ -266,7 +319,7 @@ async function assertPruneClearsStreamingAndBuildProviderMessages(messageRuntime
     ]
   });
   const harness = createRuntimeHarness(ConversationStoreMessageRuntime, conversation);
-  harness.streamingConversationId = conversation.id;
+  harness.markStreaming(conversation.id);
 
   const providerMessages = harness.runtime.buildProviderMessages(conversation.id);
   assert.deepEqual(
@@ -281,7 +334,7 @@ async function assertPruneClearsStreamingAndBuildProviderMessages(messageRuntime
     ["user-1", "assistant-1"],
     "pruneConversationAfterMessage should trim trailing messages"
   );
-  assert.equal(harness.streamingConversationId, null, "pruning should clear the streaming marker");
+  assert.equal(harness.isStreaming(conversation.id), false, "pruning should clear the streaming marker");
   assert.equal(harness.saveCount, 1, "pruning should persist immediately");
 }
 
@@ -801,6 +854,7 @@ async function main() {
     await assertSelectAnswerVariantSwitchesActivePayload(messageRuntimeModule);
     await assertErrorAnswerVariantsAreNotInheritedUnlessHistoryExists(messageRuntimeModule);
     await assertArchivedAnswerVariantSwitchIsRejected(messageRuntimeModule);
+    await assertAppendUserMessageEmitsBeforePersist(messageRuntimeModule);
     await assertAppendUserMessageBehavior(messageRuntimeModule, recordsModule, constantsModule);
     await assertDeleteMessagesBetweenRetitlesConversation(messageRuntimeModule, recordsModule);
     await assertPruneClearsStreamingAndBuildProviderMessages(messageRuntimeModule, recordsModule);

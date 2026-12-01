@@ -378,6 +378,58 @@ body.is-floating-nav .sidet-chat-view {
   height: 14px;
 }
 
+/* 生成中的对话行：三点脉冲。
+   落在行尾图标区最左侧——也就是置顶图钉占的那个槽位，而不是贴行右缘；
+   它不覆盖「更多」按钮，所以不需要悬停让位，进出布局时也没有可见跳动。
+   点比聊天里那套小一档（4px / 3px 间距）；颜色用基础文字色而非主题强调色，
+   它只说明"这条还在跑"，不该抢视觉。
+   注意：小尺寸下不能直接复用聊天里那条 0.28↔0.72 的脉冲——4px 点熄灭时在深色底
+   上等于消失，三点会糊成省略号。这里用独立关键帧，只在 0.45↔0.9 之间呼吸。 */
+.sidet-browser-row-streaming {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 18px;
+  height: 16px;
+  /* 与右侧图标拉开，避免和置顶图钉、以及悬停时出现的「更多」按钮挤成一团
+     （「更多」本身就是三点图标，两组挨太近会被读成一排六个点）。 */
+  margin-right: 5px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.sidet-browser-row-streaming-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.6;
+  animation: sidet-sidebar-streaming-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes sidet-sidebar-streaming-pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.45;
+    transform: translateY(0);
+  }
+
+  40% {
+    opacity: 0.9;
+    transform: translateY(-1px);
+  }
+}
+
+.sidet-browser-row-streaming-dot:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.sidet-browser-row-streaming-dot:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
 .sidet-chat-root {
   padding-top: 8px;
 }
@@ -415,6 +467,28 @@ body.is-floating-nav .sidet-chat-view {
 .sidet-message {
   width: 100%;
 }
+
+/* 新消息入场：短、轻，只动 opacity / transform，不参与布局，因此不会与
+   「贴底同帧锚定」抢同一帧的几何。标记只加在本次渲染真正新增的消息上；
+   打开会话与虚拟列表滚动重挂载都不会播（判定见 shouldAnimateMessageEntrance）。
+   注意：这里不按 prefers-reduced-motion 关闭——用户设备上该选项常是常开的，
+   一关就等于整条动效不存在（2026-11-29 实测踩到）。 */
+.sidet-message.is-entering {
+  animation: sidet-message-enter 140ms ease-out both;
+}
+
+@keyframes sidet-message-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 
 .sidet-message.is-virtual-placeholder {
   box-sizing: border-box;
@@ -578,11 +652,28 @@ body.is-floating-nav .sidet-chat-view {
   min-height: 16px;
 }
 
+/* 流式正文的新字逐字淡入。动画由 JS（streaming-text-fade.ts）用 WAAPI 逐个
+   span 驱动，并按"这批字第一次出现的时间"设置 currentTime，所以整篇重画也
+   不会重播；这里只留一条兜底——WAAPI 不可用时不至于把文字卡在透明。
+   不按 prefers-reduced-motion 关闭：该选项在手机端常开，一关就等于整条动效
+   不存在。只动 opacity，不参与布局。 */
+.sidet-message-content .sidet-streaming-fade {
+  opacity: 1;
+}
+
 .sidet-pending-reply-dots {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-height: 16px;
+}
+
+/* 正文末尾的"仍在生成"三点：模型开始写 sidet-action 后整块被压住，可见正文
+   停止增长，这里让那几秒仍有进展感。独立成行放在正文之后，不挤进最后一段，
+   也不改写已有块（因此不会触发淡入重播）。 */
+.sidet-message-content > .sidet-pending-reply-dots.is-content-hold {
+  display: flex;
+  margin-top: 6px;
 }
 
 .sidet-pending-reply-dot {
@@ -851,6 +942,15 @@ body.is-floating-nav .sidet-chat-view {
   color: var(--text-normal);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* 笔记来源条目：无外链，整行可点击，hover 用内部链接的文字色。 */
+.sidet-answer-sources-body li.sidet-answer-source-note {
+  cursor: pointer;
+}
+
+.sidet-answer-sources-body li.sidet-answer-source-note:hover {
+  color: var(--text-normal);
 }
 
 .sidet-answer-sources-body blockquote {
@@ -1376,6 +1476,53 @@ body.sidet-ios:not(.theme-dark) .sidet-chat-view .sidet-answer-error {
 .is-phone-layout .sidet-agent-action-diff,
 .is-phone-layout .sidet-agent-action-preview {
   max-height: 220px;
+}
+
+/* JSON Canvas 提案预览：聊天里画不出白板，只给结构摘要（节点 / 连线数 + 节点首行）。
+   与 Markdown 预览共用 .sidet-agent-action-preview 的高度与内滚，行高略紧。 */
+.sidet-agent-action-canvas-title {
+  margin: 0 0 8px;
+  color: var(--text-normal);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sidet-agent-action-canvas-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sidet-agent-action-canvas-node {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.sidet-agent-action-canvas-node-type {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.sidet-agent-action-canvas-node-label {
+  min-width: 0;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidet-agent-action-canvas-error {
+  color: var(--text-error);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 /* 手机写入卡卡头：第一行标题 / 改动量 / 折叠箭头，第二行路径 + 状态章。
@@ -2647,44 +2794,26 @@ body.is-mobile .sidet-inline-menu {
   letter-spacing: -0.056em;
 }
 
-.sidet-home-capability-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  width: 100%;
-  margin-top: 30px;
+/*
+ * 输入态迷你命令行：与大图标区同源，只承接“手机聚焦时的快捷命令”。
+ * 默认整行不显示；只有手机输入态（composer wrapper 的 is-home-input-state）
+ * 把它移进输入框上方后才可见，桌面与静止态都看不到。
+ */
+.sidet-home-mini-command-row {
+  display: none;
 }
 
-.sidet-home-capability-chip {
+.sidet-home-mini-command-row > .sidet-home-mini-command {
+  flex: 0 0 auto;
   height: 32px;
-  padding: 0 10px;
-  border-radius: 9px;
-  background: var(--background-secondary-alt);
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 500;
+  padding-right: 10px;
+  padding-left: 10px;
   white-space: nowrap;
 }
 
-.sidet-home-capability-chip:focus-visible {
-  color: var(--text-normal);
-}
-
-@media (hover: hover) {
-  .sidet-home-capability-chip:hover {
-    color: var(--text-normal);
-  }
-}
-
-.sidet-home-capability-chip.is-home-capability-selected {
-  color: var(--text-normal);
-  background: color-mix(
-    in srgb,
-    var(--interactive-accent) 14%,
-    var(--background-secondary-alt)
-  );
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--interactive-accent) 26%, transparent);
+.sidet-home-mini-command-row > .sidet-home-mini-command[aria-disabled="true"] {
+  opacity: 0.48;
+  cursor: default;
 }
 
 .sidet-home-composer-slot {
@@ -2712,7 +2841,8 @@ body.is-mobile .sidet-inline-menu {
 
 .sidet-home-command-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(72px, 1fr));
+  /* 桌面一行 5 格：6 格在电脑上排得太挤，看着臃肿（2026-12-01 用户拍板）。 */
+  grid-template-columns: repeat(5, minmax(72px, 1fr));
   gap: 24px 15px;
   width: 100%;
   margin-top: 46px;
@@ -2795,6 +2925,91 @@ body.is-mobile .sidet-inline-menu {
 
 .sidet-home-command.is-disabled {
   opacity: 0.48;
+}
+
+/* 末尾固定的「添加」槽位：虚线底、比现役图标淡一档，只做入口不抢命令的视觉权重。
+   满 12 个时原地变灰显示「已满」，不再另外藏一个槽位。 */
+.sidet-home-command-item.sidet-home-command-add .sidet-home-command {
+  border-style: dashed !important;
+  border-color: var(--background-modifier-border);
+  background: transparent !important;
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+
+.sidet-home-command-item.sidet-home-command-add .sidet-home-command:hover:not(:disabled),
+.sidet-home-command-item.sidet-home-command-add .sidet-home-command:focus-visible {
+  border-color: var(--background-modifier-border-hover) !important;
+  background: var(--background-modifier-hover) !important;
+  color: var(--text-normal);
+  opacity: 1;
+}
+
+.sidet-home-command-item.sidet-home-command-add.is-full .sidet-home-command {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.sidet-home-command-item.sidet-home-command-add.is-full .sidet-home-command-label {
+  opacity: 0.72;
+}
+
+/* 移动模式（2026-12-01 由设置页列表拖拽迁入主页，基线取自 Square 排序模式）：
+   图标整体退到后面、换成可抓取，落点由一格虚线空槽表示；退出后恢复常态。
+   只靠压暗表达状态，不加外框、不加底色——2026-12-01 用户目测：给整区套框是多余的。 */
+.sidet-home-command-grid.is-home-move-mode .sidet-home-command-item {
+  opacity: 0.5;
+  transition: opacity 160ms ease-out;
+}
+
+.sidet-home-command-grid.is-home-move-mode .sidet-home-command {
+  cursor: grab;
+  touch-action: none;
+  transform: none !important;
+}
+
+.sidet-home-command-grid.is-home-move-mode .sidet-home-command:hover:not(:disabled) {
+  transform: none !important;
+}
+
+/* 「添加」不参与排序：移动模式下收起，退出后原位回来。 */
+.sidet-home-command-grid.is-home-move-mode .sidet-home-command-add {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 被拿起的那一枚：移出网格布局，由虚线空槽顶替它那一格——
+   周围图标因此真的被挤开（与 Square 的 `position:absolute; width:0` 同效，
+   这里用 display 达成，退出拖动时只剩一次 removeClass 就能归位）。 */
+.sidet-home-command-item.is-move-source {
+  display: none;
+}
+
+/* 落点空槽：与图标同格，虚线圈出吸附位置。 */
+.sidet-home-command-placeholder {
+  box-sizing: border-box;
+  border: 1px dashed
+    color-mix(in srgb, var(--interactive-accent) 62%, var(--background-modifier-border));
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--interactive-accent) 7%, transparent);
+  pointer-events: none;
+  transition: border-color 120ms ease-out;
+}
+
+/* 拖动浮层：就是原来那枚图标跟着手走。
+   2026-12-01 用户目测：拖动时多出来的阴影与放大会显得像一张浮起的卡片，一律去掉；
+   图标自己的方形底纹、描边与名字是克隆自带的内层样式，必须原样保留。 */
+.sidet-home-command-ghost {
+  position: fixed;
+  z-index: 10020;
+  margin: 0;
+  pointer-events: none;
+  /* 浮层已压到最小：不再追加阴影、放大或过渡。 */
+  box-shadow: none;
+}
+
+.sidet-home-command-grid.is-moving-item {
+  user-select: none;
 }
 
 .sidet-home-command-empty {
@@ -4033,32 +4248,37 @@ body.is-mobile .sidet-model-config-modal-section--actions .sidet-modal-footer bu
     letter-spacing: -0.056em;
   }
 
-  .sidet-home-capability-row {
-    --sidet-home-capability-edge-bleed: 2px;
+  /*
+   * 手机迷你命令行：横向可滑，边距与输入框同基准。
+   * 这里不写 display —— 基类保持 display:none，只有被移动进
+   * `.sidet-composer-wrap.is-home-input-state` 之后才由输入态规则显示。
+   */
+  .sidet-home-mini-command-row {
+    --sidet-home-mini-edge-bleed: 2px;
     align-self: stretch;
     box-sizing: border-box;
-    width: auto;
     flex-wrap: nowrap;
     gap: 7px;
+    width: auto;
     margin-right: calc(
       max(10px, env(safe-area-inset-right)) -
         var(
           --sidet-home-inline-right,
           calc(12px + max(12px, env(safe-area-inset-right)))
         ) -
-        var(--sidet-home-capability-edge-bleed)
+        var(--sidet-home-mini-edge-bleed)
     );
-    margin-top: 27px;
+    margin-top: 0;
     margin-left: calc(
       max(10px, env(safe-area-inset-left)) -
         var(
           --sidet-home-inline-left,
           calc(12px + max(12px, env(safe-area-inset-left)))
         ) -
-        var(--sidet-home-capability-edge-bleed)
+        var(--sidet-home-mini-edge-bleed)
     );
-    padding-right: var(--sidet-home-capability-edge-bleed);
-    padding-left: var(--sidet-home-capability-edge-bleed);
+    padding-right: var(--sidet-home-mini-edge-bleed);
+    padding-left: var(--sidet-home-mini-edge-bleed);
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior-x: contain;
@@ -4066,11 +4286,11 @@ body.is-mobile .sidet-model-config-modal-section--actions .sidet-modal-footer bu
     -webkit-overflow-scrolling: touch;
   }
 
-  .sidet-home-capability-row::-webkit-scrollbar {
+  .sidet-home-mini-command-row::-webkit-scrollbar {
     display: none;
   }
 
-  .sidet-home-capability-chip {
+  .sidet-home-mini-command-row > .sidet-home-mini-command {
     height: 31px;
     padding-right: 9px;
     padding-left: 9px;
@@ -4146,14 +4366,16 @@ body.is-mobile .sidet-model-config-modal-section--actions .sidet-modal-footer bu
     gap: 8px;
   }
 
+  /* 输入态：迷你命令行位于输入框上沿，横滑承接超出部分。 */
   .sidet-chat-view.sidet-mobile-composer-layer.is-phone-layout.is-mobile-runtime
     > .sidet-composer-wrap.is-home-input-state
-    > .sidet-home-capability-row {
+    > .sidet-home-mini-command-row {
+    display: flex;
     width: auto;
     flex: 0 0 auto;
     align-self: stretch;
-    margin-right: calc(-1 * var(--sidet-home-capability-edge-bleed));
-    margin-left: calc(-1 * var(--sidet-home-capability-edge-bleed));
+    margin-right: calc(-1 * var(--sidet-home-mini-edge-bleed));
+    margin-left: calc(-1 * var(--sidet-home-mini-edge-bleed));
     pointer-events: auto;
   }
 
@@ -4161,12 +4383,12 @@ body.is-mobile .sidet-model-config-modal-section--actions .sidet-modal-footer bu
 
 @media (max-width: 370px) {
   .sidet-chat-view.is-phone-layout.is-mobile-runtime
-    .sidet-home-capability-row {
+    .sidet-home-mini-command-row {
     gap: 5px;
   }
 
   .sidet-chat-view.is-phone-layout.is-mobile-runtime
-    .sidet-home-capability-chip {
+    .sidet-home-mini-command-row > .sidet-home-mini-command {
     padding-right: 8px;
     padding-left: 8px;
     font-size: 11px;

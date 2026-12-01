@@ -188,8 +188,115 @@ export class MetadataCache {
 }
 
 export const Platform = {
-  isMobile: false
+  isMobile: false,
+  isPhone: false
 };
+
+/** 测试桩：桌面菜单只记录条目，不模拟宿主弹窗。 */
+export class Menu {
+  items: string[] = [];
+
+  addItem(callback: (item: MenuItemStub) => void): this {
+    callback(new MenuItemStub());
+    return this;
+  }
+
+  addSeparator(): this {
+    return this;
+  }
+
+  showAtMouseEvent(_event: MouseEvent): this {
+    return this;
+  }
+
+  showAtPosition(_position: unknown, _doc?: Document): this {
+    return this;
+  }
+
+  onHide(_callback: () => void): this {
+    return this;
+  }
+
+  close(): void {
+    // no-op for logic tests
+  }
+}
+
+class MenuItemStub {
+  setTitle(_title: string): this {
+    return this;
+  }
+
+  setIcon(_icon: string): this {
+    return this;
+  }
+
+  setDisabled(_disabled: boolean): this {
+    return this;
+  }
+
+  setWarning(_warning: boolean): this {
+    return this;
+  }
+
+  setChecked(_checked: boolean | null): this {
+    return this;
+  }
+
+  onClick(_callback: () => void): this {
+    return this;
+  }
+}
+
+/** 测试桩：手机轻浮层菜单只需要可调用，不验证绘制。 */
+export class ToggleComponent {
+  toggleEl = {
+    addEventListener: () => undefined
+  };
+
+  setValue(_value: boolean): this {
+    return this;
+  }
+
+  setDisabled(_disabled: boolean): this {
+    return this;
+  }
+
+  getValue(): boolean {
+    return false;
+  }
+
+  onChange(_callback: () => void): this {
+    return this;
+  }
+}
+
+/** 测试桩：模糊选择器只用构造参数，不驱动列表；`openedFuzzyModals` 供测试观察是否真的开窗。 */
+export const openedFuzzyModals: string[] = [];
+
+export class FuzzySuggestModal<TItem> {
+  emptyStateText = "";
+  limit = 80;
+  setPlaceholder(_placeholder: string): this {
+    return this;
+  }
+
+  getItems(): TItem[] {
+    return [];
+  }
+
+  open(): void {
+    openedFuzzyModals.push(this.constructor.name);
+  }
+
+  close(): void {
+    // no-op for logic tests
+  }
+}
+
+export function getIconIds(): string[] {
+  return [];
+}
 
 export const MarkdownRenderer = {
   async render(

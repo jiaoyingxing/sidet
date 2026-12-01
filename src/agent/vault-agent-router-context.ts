@@ -33,8 +33,9 @@ export class VaultAgentRouterContextBuilder {
         `适用：${card.useWhen}`,
         `边界：${card.constraints.join("；")}`
       ];
+      // 协议可能是代码块（JSON Canvas 示例），整段换行保留，不能拼成一行。
       if (card.protocol?.length) {
-        lines.push(`协议：${card.protocol.join("；")}`);
+        lines.push(`协议：\n${card.protocol.join("\n")}`);
       }
       lines.push(`来源：${card.sourcePath ? `${card.source} · [[${card.sourcePath}]]` : card.source}`);
       return lines;

@@ -34,7 +34,7 @@ export function buildAgentRouterContextBundle(input: AgentRouterContextBundleInp
       "使用要求：",
       "- 先判断上下文是否与用户问题相关；不相关就忽略。",
       "- 回答涉及库内事实时，优先引用已给出的路径或双链。",
-      "- 写文件、新建文件或修改文件的建议直接输出 sidet-action 进入预览确认链；卡片本身是确认入口，不要先在聊天里追问用户是否确认。",
+      "- 需要写文件时按文件动作协议输出 sidet-action 进入预览确认链，不要先在聊天里追问是否确认。",
       "- 不要声称读取了未提供全文的文件。"
     ],
     truncated: input.truncated

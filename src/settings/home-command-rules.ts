@@ -1,4 +1,5 @@
 import type { RegisteredCommandInfo } from "../commands/command-registry";
+import { DEFAULT_HOME_ACTION_COMMAND_ID } from "../constants";
 
 const HOME_COMMAND_PRIORITY_AUTHORS = ["jiao yingxing", "焦应行"];
 const HOME_COMMAND_EDITOR_COMMAND_PREFIXES = new Set(["editor", "markdown"]);
@@ -30,6 +31,15 @@ const HOME_COMMAND_PUBLIC_SIDET_IDS = new Set([
   "sidet:open-sidet-workspace",
   "sidet:open-sidet-conversation-list",
   "sidet:new-sidet-conversation"
+]);
+/**
+ * 主页已替代宿主空白页（2026-11-30 单主页）：这些命令放上去只会回到同一个主页，
+ * 不再作为可固定图标出现。已保存的旧配置在 `migrateHomeLauncherCommandId` 里换成
+ * 「新建笔记」，URL 启动列表不受影响。
+ */
+const HOME_COMMAND_SELF_REFERENTIAL_IDS = new Set([
+  "workspace:new-tab",
+  "app:new-tab"
 ]);
 const HOME_COMMAND_ID_MIGRATIONS = new Map([
   ["sidet:open-native-new-tab", "workspace:new-tab"]
@@ -65,8 +75,22 @@ export function isDeprecatedHomeCommandId(commandId: string): boolean {
   return HOME_COMMAND_DEPRECATED_IDS.has(commandId);
 }
 
+/** 放上去只会回到同一个主页的命令（不给主页图标用，URL 启动列表仍可用）。 */
+export function isSelfReferentialHomeCommandId(commandId: string): boolean {
+  return HOME_COMMAND_SELF_REFERENTIAL_IDS.has(commandId);
+}
+
 export function migrateHomeLauncherCommandId(commandId: string): string {
   return HOME_COMMAND_ID_MIGRATIONS.get(commandId) ?? commandId;
+}
+
+/**
+ * 主页图标的命令迁移：先把旧 Sidet 命令换成宿主命令，再把「新建标签页」换成
+ * 「新建笔记」。主页替代空白页后，前者点击只会回到当前主页，留着等于死图标。
+ */
+export function migrateHomePinnedCommandId(commandId: string): string {
+  const migrated = migrateHomeLauncherCommandId(commandId);
+  return isSelfReferentialHomeCommandId(migrated) ? DEFAULT_HOME_ACTION_COMMAND_ID : migrated;
 }
 
 export function isHomeLauncherCommandId(commandId: string): boolean {
@@ -79,6 +103,11 @@ export function isHomeLauncherCommandId(commandId: string): boolean {
   return true;
 }
 
+/** 主页图标可固定的命令：在启动入口白名单之外，再排除只会回到主页的自身命令。 */
+export function isHomePinnedCommandId(commandId: string): boolean {
+  return isHomeLauncherCommandId(commandId) && !isSelfReferentialHomeCommandId(commandId);
+}
+
 function isEditorFacingCommand(command: RegisteredCommandInfo): boolean {
   if (isEditorFacingCommandId(command.id)) {
     return true;
@@ -89,6 +118,10 @@ function isEditorFacingCommand(command: RegisteredCommandInfo): boolean {
 
 export function isHomeLauncherCommand(command: RegisteredCommandInfo): boolean {
   return isHomeLauncherCommandId(command.id) && !isEditorFacingCommand(command);
+}
+
+export function isHomePinnedCommand(command: RegisteredCommandInfo): boolean {
+  return isHomePinnedCommandId(command.id) && !isEditorFacingCommand(command);
 }
 
 export function compareHomeCommandOptions(left: RegisteredCommandInfo, right: RegisteredCommandInfo): number {

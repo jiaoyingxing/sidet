@@ -13,6 +13,8 @@ import {
   CHAT_VIEW_TYPE,
   DEFAULT_RUNTIME_STATE,
   DEFAULT_SETTINGS,
+  MAX_CONCURRENT_STREAMS_ON_DESKTOP,
+  MAX_CONCURRENT_STREAMS_ON_MOBILE,
   PLUGIN_NAME,
   SIDET_OPEN_CHAT_ACTION,
   SIDET_URL_LAUNCH_ACTION
@@ -142,7 +144,10 @@ export default class SidetPlugin extends Plugin {
     this.session = new ConversationSession(
       this.store,
       provider,
-      (modelConfigId) => this.secrets.getModelApiKey(modelConfigId)
+      (modelConfigId) => this.secrets.getModelApiKey(modelConfigId),
+      () => (Platform.isMobile || Platform.isPhone
+        ? MAX_CONCURRENT_STREAMS_ON_MOBILE
+        : MAX_CONCURRENT_STREAMS_ON_DESKTOP)
     );
 
     this.controller = new WorkspaceController(

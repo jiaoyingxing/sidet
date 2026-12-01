@@ -16,7 +16,9 @@ import type {
 } from "../types";
 import {
   isHomeLauncherCommandId,
-  migrateHomeLauncherCommandId
+  isHomePinnedCommandId,
+  migrateHomeLauncherCommandId,
+  migrateHomePinnedCommandId
 } from "./home-command-rules";
 import { normalizeModelConfigs } from "./model-configs";
 
@@ -30,7 +32,7 @@ function normalizePinnedCommandItem(value: unknown): HomePinnedCommandSetting | 
   }
 
   const rawCommandId = typeof value.commandId === "string" ? value.commandId.trim() : "";
-  const commandId = migrateHomeLauncherCommandId(rawCommandId);
+  const commandId = migrateHomePinnedCommandId(rawCommandId);
   if (!commandId) {
     return null;
   }
@@ -52,7 +54,7 @@ export function normalizeHomePinnedCommands(data: unknown): HomePinnedCommandSet
     if (
       !normalized
       || seen.has(normalized.commandId)
-      || !isHomeLauncherCommandId(normalized.commandId)
+      || !isHomePinnedCommandId(normalized.commandId)
     ) {
       continue;
     }

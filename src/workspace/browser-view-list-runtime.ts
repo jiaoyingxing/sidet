@@ -172,14 +172,16 @@ export class BrowserViewListRuntime {
       const folders = this.controller.store
         .getFolderSummaries()
         .filter((folder) => matchesConversationSearchQuery(folder.name, query));
-      const summaries = this.controller.store
-        .getAllSummaries()
-        .filter((summary) => !summary.isArchived)
-        .filter((summary) => summary.messageCount > 0)
-        .filter((summary) => matchesConversationSearchQuery(
-          summary.title || UNTITLED_CONVERSATION_TITLE,
-          query
-        ));
+      const summaries = this.markStreamingSummaries(
+        this.controller.store
+          .getAllSummaries()
+          .filter((summary) => !summary.isArchived)
+          .filter((summary) => summary.messageCount > 0)
+          .filter((summary) => matchesConversationSearchQuery(
+            summary.title || UNTITLED_CONVERSATION_TITLE,
+            query
+          ))
+      );
       const messageHits = this.controller.store.searchMessageContent(query);
       return { folders, summaries, messageHits };
     }
@@ -187,9 +189,11 @@ export class BrowserViewListRuntime {
     const folders = this.currentFolderId
       ? []
       : this.controller.store.getFolderSummaries();
-    const summaries = this.controller.store
-      .getSummariesInFolder(this.currentFolderId)
-      .filter((summary) => summary.messageCount > 0);
+    const summaries = this.markStreamingSummaries(
+      this.controller.store
+        .getSummariesInFolder(this.currentFolderId)
+        .filter((summary) => summary.messageCount > 0)
+    );
 
     return { folders, summaries, messageHits: [] };
   }
@@ -238,6 +242,13 @@ export class BrowserViewListRuntime {
     return true;
   }
 
+  private markStreamingSummaries(summaries: ConversationSummary[]): ConversationSummary[] {
+    return summaries.map((summary) => ({
+      ...summary,
+      isStreaming: this.controller.store.isConversationStreaming(summary.id)
+    }));
+  }
+
   private normalizeFolderState(state: unknown): string | null {
     if (!state || typeof state !== "object") {
       return null;
@@ -267,7 +278,9 @@ export class BrowserViewListRuntime {
       summary.id,
       summary.title,
       summary.folderId ?? "",
-      summary.isPinned ? "1" : "0"
+      summary.isPinned ? "1" : "0",
+      // 生成状态变化必须触发重绘，否则「正在生成」三点不会出现 / 收起。
+      summary.isStreaming ? "1" : "0"
     ].join(":"));
     const messageHitParts = (entries.messageHits ?? []).map((hit) => [
       "message",

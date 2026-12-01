@@ -107,6 +107,16 @@ export class BrowserViewRowRenderer {
 
     const actions = item.createDiv({ cls: "sidet-browser-row-actions" });
     this.touchRuntime.attachActionsEngagement(item, actions);
+    // 生成中的三点放在行尾图标区最左：也就是置顶图钉占的那个槽位，不贴行
+    // 右缘；它不覆盖「更多」按钮，所以不需要悬停让位，进出布局也不会跳。
+    if (summary.isStreaming) {
+      const streaming = actions.createSpan({ cls: "sidet-browser-row-streaming" });
+      streaming.setAttr("role", "img");
+      streaming.setAttr("aria-label", "正在生成");
+      for (let index = 0; index < 3; index += 1) {
+        streaming.createSpan({ cls: "sidet-browser-row-streaming-dot" });
+      }
+    }
     if (summary.isPinned) {
       const pin = actions.createSpan({ cls: "sidet-browser-row-pin" });
       pin.setAttr("aria-hidden", "true");

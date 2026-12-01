@@ -1,5 +1,9 @@
 import { normalizeAgentActionTargetPath, type AgentActionPreview } from "./agent-action";
 import {
+  detectAgentActionTargetFormat,
+  formatAgentActionFormatLabel
+} from "./agent-action-target";
+import {
   buildSidetFileToolContext as buildSidetFileToolPrompt,
   buildSidetFileToolSummaryContext as buildSidetFileToolSummaryPrompt
 } from "../prompts/tool-action-prompt";
@@ -122,6 +126,9 @@ export function parseSidetToolActionPreview(
   if (!normalizedTargetPath) {
     return null;
   }
+  // 格式由后缀决定，卡片据此选预览渲染；`.canvas` 走画布摘要而不是 Markdown。
+  const targetFormat = detectAgentActionTargetFormat(normalizedTargetPath) ?? "markdown";
+  const formatLabel = formatAgentActionFormatLabel(targetFormat);
 
   return {
     kind: isCreate ? "create-note" : isReplace ? "replace-note" : "append-note",
@@ -129,12 +136,13 @@ export function parseSidetToolActionPreview(
     targetPath: normalizedTargetPath,
     content: action.content,
     sourceLabel,
+    targetFormat,
     riskNotes: [
       "这是 AI 在对话中请求的文件动作，只有确认后才会执行。",
       isCreate
-        ? "将创建一篇新的 Markdown 笔记；目标路径已存在时会拒绝覆盖。"
+        ? `将创建一份新的 ${formatLabel} 文件；目标路径已存在时会拒绝覆盖。`
         : isReplace
-          ? "将覆盖目标 Markdown 笔记的现有内容；目标不存在或不是 Markdown 时会拒绝。"
+          ? `将覆盖目标 ${formatLabel} 文件的现有内容；目标不存在或类型不符时会拒绝。`
           : "将追加到已有 Markdown 笔记末尾；目标不存在或不是 Markdown 时会拒绝。",
       action.reason ? `AI 理由：${action.reason}` : "确认前请检查目标路径和写入内容。"
     ],

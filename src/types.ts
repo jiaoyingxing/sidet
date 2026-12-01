@@ -42,11 +42,20 @@ export interface MessageMetaPanelSource {
 
 export type MessageSourceReadDepth = "full" | "summary";
 
-/** 联网回答的结构化来源；正文里的 [n] 与数组序号一一对应。 */
+export type MessageSourceKind = "web" | "note";
+
+/**
+ * 回答的结构化来源；网页来源正文里的 [n] 与数组序号一一对应。
+ * 笔记来源（kind = "note"）没有 [n] 角标，追加在网页来源之后，
+ * 按库内 path 展示与打开；旧消息没有 kind 时按网页来源渲染。
+ */
 export interface MessageSource {
   title: string;
+  kind?: MessageSourceKind;
   url?: string;
   host?: string;
+  /** 笔记来源的库内完整路径（含 .md 后缀）。 */
+  path?: string;
   note?: string;
   readDepth?: MessageSourceReadDepth;
 }
@@ -146,6 +155,8 @@ export interface ConversationSummary {
   archivedAt: number | null;
   folderId: string | null;
   messageCount: number;
+  /** 该对话是否正在生成；仅侧栏列表用来显示「正在生成」指示，不落盘。 */
+  isStreaming?: boolean;
 }
 
 export interface ConversationFolderRecord {

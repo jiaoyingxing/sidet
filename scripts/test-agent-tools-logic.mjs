@@ -319,6 +319,14 @@ async function assertSearchNotes(service) {
   assert.match(alpha.content, /1\. Projects\/Alpha\.md（标题 \/ 路径命中）/);
   assert.match(alpha.content, /片段：/);
 
+  assert.ok(Array.isArray(alpha.noteSources) && alpha.noteSources.length === 2,
+    "search_notes should carry structured note sources for the answer footer");
+  assert.deepEqual(
+    alpha.noteSources.map((noteSource) => [noteSource.path, noteSource.readDepth]),
+    [["Projects/Alpha.md", "summary"], ["Projects/Beta.md", "summary"]]
+  );
+  assert.ok(alpha.noteSources.every((noteSource) => typeof noteSource.title === "string" && !noteSource.title.endsWith(".md")));
+
   const snippetLine = alpha.content.split("\n").find((line) => line.includes("片段："));
   assert.ok(snippetLine, "a hit should carry a snippet");
   assert.ok(snippetLine.length <= "   片段：".length + 160, "snippet should stay within 160 chars");
@@ -391,6 +399,11 @@ async function assertReadNote(service) {
   });
   assert.equal(full.status, "ok");
   assert.match(full.content, /^path: Projects\/Alpha\.md\ntruncated: false\n---\n# Alpha/);
+  assert.deepEqual(full.noteSources, [{
+    path: "Projects/Alpha.md",
+    title: "Alpha",
+    readDepth: "full"
+  }], "read_note should record the note as a fully-read source");
 
   const withoutExtension = await service.execute({
     tool: "read_note",

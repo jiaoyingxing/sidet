@@ -109,6 +109,93 @@ function createStoreHarness() {
   };
 }
 
+/**
+ * 多对话 harness：每条对话各自一段消息数组，用来验证两路生成互不干扰。
+ * 与单对话 harness 保持同一组方法名，session 无需区分。
+ */
+function createMultiConversationStore(conversationIds) {
+  const conversations = new Map(
+    conversationIds.map((conversationId) => [
+      conversationId,
+      {
+        id: conversationId,
+        title: conversationId,
+        createdAt: 1,
+        updatedAt: 1,
+        isPinned: false,
+        folderId: null,
+        modelConfigId: "model-1",
+        messages: []
+      }
+    ])
+  );
+  const requireConversation = (conversationId) => {
+    const conversation = conversations.get(conversationId);
+    if (!conversation) {
+      throw new Error(`Missing conversation: ${conversationId}`);
+    }
+    return conversation;
+  };
+  const requireMessage = (conversationId, messageId) =>
+    requireConversation(conversationId).messages.find((message) => message.id === messageId);
+
+  return {
+    conversations,
+    hasConversation: (conversationId) => conversations.has(conversationId),
+    appendUserMessage: async (conversationId, text) => {
+      const conversation = requireConversation(conversationId);
+      const message = {
+        id: `${conversationId}-user-${conversation.messages.length + 1}`,
+        role: "user",
+        text,
+        createdAt: Date.now(),
+        status: "done"
+      };
+      conversation.messages.push(message);
+      return message;
+    },
+    buildProviderMessages: () => [],
+    beginAssistantMessage: async (conversationId) => {
+      const conversation = requireConversation(conversationId);
+      const message = {
+        id: `${conversationId}-assistant-${conversation.messages.length + 1}`,
+        role: "assistant",
+        text: "",
+        createdAt: Date.now(),
+        status: "streaming"
+      };
+      conversation.messages.push(message);
+      return message;
+    },
+    appendAssistantReasoningChunk: (conversationId, messageId, chunk) => {
+      const message = requireMessage(conversationId, messageId);
+      message.reasoningText = `${message.reasoningText ?? ""}${chunk}`;
+    },
+    appendAssistantChunk: (conversationId, messageId, chunk) => {
+      const message = requireMessage(conversationId, messageId);
+      message.text += chunk;
+    },
+    appendAssistantMetaPanelChunk: () => undefined,
+    replaceAssistantMetaPanelSources: () => undefined,
+    finishAssistantMessage: async (conversationId, messageId) => {
+      requireMessage(conversationId, messageId).status = "done";
+    },
+    removeMessage: async (conversationId, messageId) => {
+      const conversation = requireConversation(conversationId);
+      conversation.messages = conversation.messages.filter((message) => message.id !== messageId);
+    },
+    captureConversationSnapshot: () => null,
+    restoreConversationSnapshot: async () => undefined,
+    getConversation: (conversationId) => conversations.get(conversationId) ?? null,
+    setConversationContextSummary: async () => undefined,
+    failAssistantMessage: async (conversationId, messageId, errorText) => {
+      const message = requireMessage(conversationId, messageId);
+      message.status = "error";
+      message.text = errorText;
+    }
+  };
+}
+
 function createResolvedModelConfig() {
   return {
     id: "model-1",
@@ -244,9 +331,9 @@ async function assertLocalAssistantTaskStopsAndFinishesPartialReply(module) {
   await firstChunk;
 
   assert.equal(session.isStreaming(), true, "local task should report streaming while the provider is running");
-  assert.equal(
-    session.getActiveConversationId(),
-    store.conversation.id,
+  assert.deepEqual(
+    session.getActiveConversationIds(),
+    [store.conversation.id],
     "local task should expose its conversation while running"
   );
 
@@ -255,7 +342,7 @@ async function assertLocalAssistantTaskStopsAndFinishesPartialReply(module) {
   await stopAndWait;
 
   assert.equal(session.isStreaming(), false, "stop should settle the local task and clear streaming state");
-  assert.equal(session.getActiveConversationId(), null, "stopped local task should clear the active conversation id");
+  assert.deepEqual(session.getActiveConversationIds(), [], "stopped local task should clear the active conversation ids");
   const assistantMessage = store.conversation.messages.find((message) => message.role === "assistant");
   assert.equal(assistantMessage?.status, "done", "partial local assistant output should finish instead of staying streaming");
   assert.equal(assistantMessage?.text, "先查一下。", "partial local assistant output should be preserved after stop");
@@ -638,6 +725,223 @@ async function assertBackgroundContextSummaryRunsAfterTurn(module) {
   );
 }
 
+/**
+ * 两条对话同时生成：各自收到自己的内容，互不顶掉。
+ *
+ * 这是本轮并发能力的核心行为断言——旧实现（单槽位）在第二条发送时会抛
+ * "当前已有回复正在生成"，本用例在旧实现上必红。
+ */
+async function assertTwoConversationsStreamConcurrently(module) {
+  const store = createMultiConversationStore(["conversation-a", "conversation-b"]);
+  const started = [];
+  const release = [];
+  const provider = {
+    async *streamReply({ messages }) {
+      const marker = messages.length === 0 ? "empty" : "given";
+      const slot = started.length;
+      started.push(marker);
+      yield { type: "content", text: `第${slot + 1}路开头` };
+      await new Promise((resolve) => release.push(resolve));
+      yield { type: "content", text: "结尾" };
+    }
+  };
+  const session = new module.ConversationSession(store, provider, () => "test-api-key", () => 4);
+  const modelConfig = createResolvedModelConfig();
+
+  const runA = session.sendLocalAssistantTask("conversation-a", modelConfig, "A 的问题", [], async (runtime) => {
+    await runtime.streamModelReply([], {
+      onContentChunk: (chunk) => runtime.appendContent(chunk)
+    });
+  });
+  const runB = session.sendLocalAssistantTask("conversation-b", modelConfig, "B 的问题", [], async (runtime) => {
+    await runtime.streamModelReply([], {
+      onContentChunk: (chunk) => runtime.appendContent(chunk)
+    });
+  });
+
+  // 两路都进入 provider 才说明第二条没有被守卫拦下。
+  await waitUntil(() => started.length === 2, "both conversations should reach the provider");
+  assert.deepEqual(
+    session.getActiveConversationIds().sort(),
+    ["conversation-a", "conversation-b"],
+    "both conversations should report streaming at the same time"
+  );
+
+  for (const resume of release) {
+    resume();
+  }
+  await Promise.all([runA, runB]);
+
+  assert.equal(session.isStreaming(), false, "both streams should settle once they finish");
+
+  const messagesA = store.conversations.get("conversation-a").messages;
+  const messagesB = store.conversations.get("conversation-b").messages;
+  assert.equal(messagesA.at(-1).status, "done", "conversation A should finish normally");
+  assert.equal(messagesB.at(-1).status, "done", "conversation B should finish normally");
+  assert.match(messagesA.at(-1).text, /第1路开头结尾/, "conversation A should only collect its own reply");
+  assert.match(messagesB.at(-1).text, /第2路开头结尾/, "conversation B should only collect its own reply");
+}
+
+/**
+ * 停止一条对话不牵连另一条：这是"两个都在跑、一次看一个"必须成立的行为。
+ */
+async function assertStoppingOneConversationKeepsTheOtherStreaming(module) {
+  const store = createMultiConversationStore(["conversation-a", "conversation-b"]);
+  const abortObserved = [];
+  const startedSlots = [];
+  let releaseB = () => undefined;
+  const bGate = new Promise((resolve) => {
+    releaseB = resolve;
+  });
+  const provider = {
+    async *streamReply({ messages, signal }) {
+      const slot = startedSlots.length;
+      startedSlots.push(slot);
+      yield { type: "content", text: `第${slot + 1}路开头` };
+      if (slot === 0) {
+        try {
+          await waitForAbort(signal);
+        } catch (error) {
+          abortObserved.push(slot);
+          throw error;
+        }
+        return;
+      }
+      await bGate;
+      yield { type: "content", text: "结尾" };
+    }
+  };
+  const session = new module.ConversationSession(store, provider, () => "test-api-key", () => 4);
+  const modelConfig = createResolvedModelConfig();
+
+  const runA = session.sendLocalAssistantTask("conversation-a", modelConfig, "A 的问题", [], async (runtime) => {
+    await runtime.streamModelReply([], { onContentChunk: (chunk) => runtime.appendContent(chunk) });
+  });
+  const runB = session.sendLocalAssistantTask("conversation-b", modelConfig, "B 的问题", [], async (runtime) => {
+    await runtime.streamModelReply([], { onContentChunk: (chunk) => runtime.appendContent(chunk) });
+  });
+
+  await waitUntil(() => startedSlots.length === 2, "both conversations should start before stopping one");
+  session.stop("conversation-a");
+  await runA;
+
+  assert.deepEqual(abortObserved, [0], "stopping one conversation should abort only that request");
+  assert.deepEqual(
+    session.getActiveConversationIds(),
+    ["conversation-b"],
+    "the untouched conversation should keep streaming after the other stops"
+  );
+
+  releaseB();
+  await runB;
+  assert.equal(session.isStreaming(), false, "both conversations should settle in the end");
+  assert.equal(
+    store.conversations.get("conversation-a").messages.at(-1).status,
+    "done",
+    "the stopped conversation should keep its partial reply as done"
+  );
+  assert.match(
+    store.conversations.get("conversation-b").messages.at(-1).text,
+    /第2路开头结尾/,
+    "the untouched conversation should still receive its full reply"
+  );
+}
+
+/**
+ * 超过平台上限时拒绝新的生成，而不是把已有回答顶掉。
+ */
+async function assertConcurrencyLimitRejectsExtraStream(module) {
+  const store = createMultiConversationStore(["conversation-a", "conversation-b", "conversation-c"]);
+  const startedSlots = [];
+  let releaseFirstTwo = () => undefined;
+  const gate = new Promise((resolve) => {
+    releaseFirstTwo = resolve;
+  });
+  const provider = {
+    async *streamReply() {
+      startedSlots.push(startedSlots.length);
+      yield { type: "content", text: "开头" };
+      if (startedSlots.length <= 2) {
+        await gate;
+      }
+      yield { type: "content", text: "结尾" };
+    }
+  };
+  const session = new module.ConversationSession(store, provider, () => "test-api-key", () => 2);
+  const modelConfig = createResolvedModelConfig();
+  const runTask = (conversationId) => session.sendLocalAssistantTask(
+    conversationId,
+    modelConfig,
+    "问题",
+    [],
+    async (runtime) => {
+      await runtime.streamModelReply([], { onContentChunk: (chunk) => runtime.appendContent(chunk) });
+    }
+  );
+
+  const runA = runTask("conversation-a");
+  const runB = runTask("conversation-b");
+  await waitUntil(() => startedSlots.length === 2, "the first two conversations should occupy both slots");
+
+  await assert.rejects(
+    () => runTask("conversation-c"),
+    /同时最多生成 2 条回复/,
+    "a third conversation should be rejected at the platform limit"
+  );
+
+  releaseFirstTwo();
+  await Promise.all([runA, runB]);
+  assert.equal(session.isStreaming(), false, "the limit check should not leave state behind");
+}
+
+/**
+ * 同一条对话不允许并行：第二次发送必须被挡下，不能顶掉正在生成的那条。
+ */
+async function assertSameConversationCannotStartTwice(module) {
+  const store = createMultiConversationStore(["conversation-a"]);
+  const startedSlots = [];
+  const provider = {
+    async *streamReply() {
+      startedSlots.push(startedSlots.length);
+      yield { type: "content", text: "开头" };
+      await new Promise(() => undefined);
+    }
+  };
+  const session = new module.ConversationSession(store, provider, () => "test-api-key", () => 4);
+  const modelConfig = createResolvedModelConfig();
+  const runTask = () => session.sendLocalAssistantTask(
+    "conversation-a",
+    modelConfig,
+    "问题",
+    [],
+    async (runtime) => {
+      await runtime.streamModelReply([], { onContentChunk: (chunk) => runtime.appendContent(chunk) });
+    }
+  );
+
+  void runTask();
+  await waitUntil(() => startedSlots.length === 1, "the first send should reach the provider");
+
+  await assert.rejects(
+    () => runTask(),
+    /这条对话正在生成回复/,
+    "a second send on the same conversation should be rejected"
+  );
+
+  session.stop("conversation-a");
+}
+
+async function waitUntil(predicate, message, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`Timed out: ${message}`);
+}
+
 async function main() {
   try {
     const sessionModule = await loadBundledModule("src/conversations/conversation-session.ts");
@@ -652,6 +956,10 @@ async function main() {
     await assertLocalAssistantTaskAbortSignalCancelsModelRequest(sessionModule);
     await assertLocalAssistantTaskForceStopFallback(sessionModule);
     await assertLocalAssistantTaskFailureStillFails(sessionModule);
+    await assertTwoConversationsStreamConcurrently(sessionModule);
+    await assertStoppingOneConversationKeepsTheOtherStreaming(sessionModule);
+    await assertConcurrencyLimitRejectsExtraStream(sessionModule);
+    await assertSameConversationCannotStartTwice(sessionModule);
     await assertAgentToolStepPresenter(presenterModule);
     console.log("local assistant stream logic test passed");
   } finally {

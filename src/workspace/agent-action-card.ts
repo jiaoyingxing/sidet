@@ -16,6 +16,7 @@ import {
   type AgentActionDiff
 } from "../agent/actions/agent-action-diff";
 import { parseSidetToolActionPreview } from "../agent/actions/agent-tool-protocol";
+import { detectAgentActionTargetFormat } from "../agent/actions/agent-action-target";
 import type { ConversationRecord, MessageRecord } from "../types";
 import {
   AgentActionPreviewModal,
@@ -691,9 +692,27 @@ export class AgentActionCard {
     if (state.preview.kind === "create-note") {
       if (!state.previewRendered || bodyEl.childElementCount === 0) {
         bodyEl.empty();
-        renderAgentActionNewContent(bodyEl, state.preview.content, this.options.renderMarkdown);
+        renderAgentActionNewContent(
+          bodyEl,
+          state.preview.content,
+          this.options.renderMarkdown,
+          state.preview.targetFormat
+        );
         state.previewRendered = true;
       }
+      return;
+    }
+
+    // 覆盖 / 追加画布时逐行 JSON 差异没有阅读价值，直接给新画布的结构摘要。
+    if (state.preview.targetFormat === "canvas") {
+      bodyEl.empty();
+      renderAgentActionNewContent(
+        bodyEl,
+        state.preview.content,
+        this.options.renderMarkdown,
+        "canvas"
+      );
+      state.renderedDiff = null;
       return;
     }
 
@@ -781,7 +800,8 @@ export class AgentActionCard {
 
       const file = this.resolveTargetFile(state.targetPath);
       state.targetChecked = true;
-      if (!(file instanceof TFile) || file.extension !== "md") {
+      // 目标可以是 Markdown，也可以是 JSON Canvas；只拒绝认不出的类型。
+      if (!(file instanceof TFile) || detectAgentActionTargetFormat(file.path) === null) {
         state.targetExists = false;
         state.status = "conflict";
         state.conflictLabel = "目标不存在";

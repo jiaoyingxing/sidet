@@ -149,7 +149,15 @@ export class VaultToolService {
         `   片段：${hit.snippet}`
       );
     });
-    return this.result("search_notes", "ok", lines.join("\n"));
+    // 命中只是摘要级依据；read_note 读过同一篇后会升级为已读全文。
+    return this.result("search_notes", "ok", lines.join("\n"), {
+      noteSources: visibleHits.map((hit) => ({
+        path: hit.path,
+        title: this.noteSourceTitle(hit.path),
+        snippet: hit.snippet,
+        readDepth: "summary"
+      }))
+    });
   }
 
   private async runReadNote(invocation: AgentToolInvocation): Promise<AgentToolExecutionResult> {
@@ -187,7 +195,13 @@ export class VaultToolService {
       body = section;
     }
 
-    return this.result("read_note", "ok", buildNoteContent(file.path, heading, body.trim() || "（该笔记没有正文。）"));
+    return this.result("read_note", "ok", buildNoteContent(file.path, heading, body.trim() || "（该笔记没有正文。）"), {
+      noteSources: [{
+        path: file.path,
+        title: this.noteSourceTitle(file.path),
+        readDepth: "full"
+      }]
+    });
   }
 
   private runNoteLinks(invocation: AgentToolInvocation): AgentToolExecutionResult {
@@ -235,11 +249,22 @@ export class VaultToolService {
     return null;
   }
 
-  private result(tool: AgentToolName, status: AgentToolStatus, content: string): AgentToolExecutionResult {
+  private noteSourceTitle(path: string): string {
+    const segment = path.split("/").pop() ?? path;
+    return segment.replace(/\.md$/i, "") || path;
+  }
+
+  private result(
+    tool: AgentToolName,
+    status: AgentToolStatus,
+    content: string,
+    extras?: Partial<Pick<AgentToolExecutionResult, "noteSources">>
+  ): AgentToolExecutionResult {
     return {
       tool,
       status,
-      content: boundResultContent(content)
+      content: boundResultContent(content),
+      ...extras
     };
   }
 }

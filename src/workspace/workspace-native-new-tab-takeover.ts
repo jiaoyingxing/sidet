@@ -11,49 +11,25 @@ import {
 
 const EMPTY_VIEW_TYPE = "empty";
 
+/**
+ * 原生新标签入口统一落在 Sidet 主页（2026-11-30 用户拍板：主页替代宿主空白页）。
+ *
+ * 宿主顶部 `+`、`workspace:new-tab`（文件菜单 / 快捷键 / 手机底部与标签切换器 `+`）
+ * 全部汇到同一个主页入口：没有主页就创建，已有主页就聚焦它并把光标放进输入框。
+ * 不再放行宿主原生空白页；打开文件时宿主会让当前叶子短暂经过 `empty`，那条豁免保留。
+ */
 export class WorkspaceNativeNewTabTakeover {
   private readonly patchedCommandRestorers: Array<() => void> = [];
   private readonly suppressedNativeEmptyLeaves = new WeakSet<WorkspaceLeaf>();
-  private pendingNativeEmptyLeaf: WorkspaceLeaf | null = null;
   private nativeNewTabRecoveryTask: Promise<void> | null = null;
   private nativeNewTabArbitrationTask: Promise<void> = Promise.resolve();
-  private lastObservedActiveLeaf: WorkspaceLeaf | null = null;
-  private pendingRecoveryOriginLeaf: WorkspaceLeaf | null = null;
 
   constructor(
     private readonly app: App,
     private readonly leafNavigation: WorkspaceLeafNavigation
   ) {}
 
-  async openNativeNewTab(): Promise<WorkspaceLeaf> {
-    const leaf = this.app.workspace.getLeaf("tab");
-    if (!leaf) {
-      throw new Error("无法创建原生标签页。");
-    }
-
-    this.pendingNativeEmptyLeaf = leaf;
-    try {
-      await leaf.setViewState({
-        ...leaf.getViewState(),
-        type: EMPTY_VIEW_TYPE,
-        state: {},
-        active: true
-      });
-      this.suppressedNativeEmptyLeaves.add(leaf);
-    } finally {
-      if (this.pendingNativeEmptyLeaf === leaf) {
-        this.pendingNativeEmptyLeaf = null;
-      }
-    }
-
-    await leaf.loadIfDeferred();
-    await this.app.workspace.revealLeaf(leaf);
-    this.app.workspace.setActiveLeaf(leaf, { focus: true });
-    return leaf;
-  }
-
   install(): () => void {
-    this.lastObservedActiveLeaf = this.app.workspace.activeLeaf;
     this.patchEmptyRootLeafTakeover();
 
     const candidateIds = [
@@ -70,20 +46,15 @@ export class WorkspaceNativeNewTabTakeover {
   }
 
   scheduleRecovery(): void {
-    this.captureActiveLeafTransition();
     if (this.nativeNewTabRecoveryTask) {
       return;
     }
 
     let task: Promise<void> | null = null;
     task = Promise.resolve()
-      .then(() => {
-        const originLeaf = this.pendingRecoveryOriginLeaf;
-        this.pendingRecoveryOriginLeaf = null;
-        return Promise.resolve().then(() => this.recoverNativeNewTabLeaf(originLeaf));
-      })
+      .then(() => Promise.resolve().then(() => this.recoverNativeNewTabLeaf()))
       .catch((error) => {
-        console.error("Sidet：原生新标签兜底挂载失败", error);
+        console.error("Sidet：新标签兜底挂载失败", error);
       })
       .finally(() => {
         if (this.nativeNewTabRecoveryTask === task) {
@@ -100,34 +71,22 @@ export class WorkspaceNativeNewTabTakeover {
     }
   }
 
-  private async openArbitratedNativeNewTab(): Promise<WorkspaceLeaf> {
-    const homepageLeaf = this.leafNavigation.getHomepageLeaf();
-    if (homepageLeaf && this.leafNavigation.getActiveChatLeaf() === homepageLeaf) {
-      return this.openNativeNewTab();
-    }
-    return this.leafNavigation.openNewChatTab();
-  }
-
-  private queueArbitratedNativeNewTab(): void {
+  private queueNativeNewTab(): void {
     this.nativeNewTabArbitrationTask = this.nativeNewTabArbitrationTask
-      .then(() => this.openArbitratedNativeNewTab())
+      .then(() => this.leafNavigation.openNewChatTab())
       .then(() => undefined)
       .catch((error) => {
-        console.error("Sidet：原生新标签仲裁失败", error);
+        console.error("Sidet：新标签仲裁失败", error);
       });
   }
 
-  private async recoverNativeNewTabLeaf(originLeaf: WorkspaceLeaf | null): Promise<void> {
+  private async recoverNativeNewTabLeaf(): Promise<void> {
     const candidateLeaf = this.getRecoverableEmptyRootLeaf();
     if (!candidateLeaf) {
       return;
     }
 
-    const homepageLeaf = this.leafNavigation.getHomepageLeaf();
-    if (homepageLeaf) {
-      if (!originLeaf || originLeaf === homepageLeaf) {
-        return;
-      }
+    if (this.leafNavigation.getHomepageLeaf()) {
       await this.leafNavigation.openNewChatTab();
       if (this.isRecoverableEmptyRootLeaf(candidateLeaf)) {
         candidateLeaf.detach();
@@ -139,15 +98,6 @@ export class WorkspaceNativeNewTabTakeover {
       activate: true,
       focusComposer: true
     });
-  }
-
-  private captureActiveLeafTransition(): void {
-    const currentActiveLeaf = this.app.workspace.activeLeaf;
-    if (!currentActiveLeaf || currentActiveLeaf === this.lastObservedActiveLeaf) {
-      return;
-    }
-    this.pendingRecoveryOriginLeaf = this.lastObservedActiveLeaf;
-    this.lastObservedActiveLeaf = currentActiveLeaf;
   }
 
   private getRecoverableEmptyRootLeaf(): WorkspaceLeaf | null {
@@ -205,6 +155,8 @@ export class WorkspaceNativeNewTabTakeover {
       return null;
     }
 
+    // 已有唯一主页：这个空叶只会变成第二个主页。不放行挂载，交给恢复链聚焦已有主页
+    // 并移除它；没有主页时才让这个空叶就地成为主页。
     if (this.leafNavigation.getHomepageLeaf()) {
       return null;
     }
@@ -219,9 +171,6 @@ export class WorkspaceNativeNewTabTakeover {
     leaf: WorkspaceLeaf,
     viewState: ReturnType<WorkspaceLeaf["getViewState"]>
   ): boolean {
-    if (leaf === this.pendingNativeEmptyLeaf) {
-      return false;
-    }
     if (viewState.type !== EMPTY_VIEW_TYPE) {
       this.suppressedNativeEmptyLeaves.delete(leaf);
       return false;
@@ -253,13 +202,13 @@ export class WorkspaceNativeNewTabTakeover {
     const originalCallback = command.callback;
     const originalCheckCallback = command.checkCallback;
     command.callback = () => {
-      this.queueArbitratedNativeNewTab();
+      this.queueNativeNewTab();
     };
     command.checkCallback = (checking: boolean) => {
       if (checking) {
         return true;
       }
-      this.queueArbitratedNativeNewTab();
+      this.queueNativeNewTab();
       return true;
     };
 

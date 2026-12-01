@@ -21,8 +21,25 @@ export const SILICONFLOW_SECRET_ID = "sidet-siliconflow-api-key";
 export const PLUGIN_DATA_DIR = `.obsidian/plugins/${PLUGIN_ID}`;
 export const THREADS_DIR = `${PLUGIN_DATA_DIR}/threads`;
 export const FOLDERS_FILE = `${PLUGIN_DATA_DIR}/folders.json`;
-export const DEFAULT_HOME_ACTION_COMMAND_ID = "workspace:new-tab";
-export const HOME_PINNED_COMMAND_LIMIT = 8;
+export const DEFAULT_HOME_ACTION_COMMAND_ID = "file-explorer:new-file";
+/**
+ * 主页图标上限（2026-11-30 用户拍板 8→12）：主页承担宿主空白页作用后，
+ * 新建笔记、快速切换等都要能直接放进首屏。桌面一行 5 格、手机一行 4 格
+ * （2026-12-01 桌面由 6 格改 5 格：6 列在电脑上排得过挤，看着臃肿）。
+ */
+export const HOME_PINNED_COMMAND_LIMIT = 12;
+/** URL 启动入口沿用旧上限 8：与主页图标互不影响，不随主页上限一起放宽。 */
+export const URL_LAUNCHER_LIMIT = 8;
+
+/**
+ * 同时生成的对话数上限。
+ *
+ * 手机只留两路：多一路就多一份 Markdown 解析、写盘和模型额度，移动端出字
+ * 观感与功耗都按单路调过，双路已经是能给到的上限。桌面用宿主原生标签 / 分屏
+ * 承接，用户自己决定开几个，给到 4 路既够用又不至于把额度打散。
+ */
+export const MAX_CONCURRENT_STREAMS_ON_MOBILE = 2;
+export const MAX_CONCURRENT_STREAMS_ON_DESKTOP = 4;
 
 export const DEFAULT_MODEL_PROVIDER_ID: ModelProviderId = "siliconflow";
 export const DEFAULT_MODEL_PRESET_ID = "siliconflow-deepseek-v3";
@@ -178,14 +195,49 @@ export const PROVIDER_CONTEXT_CHARS_PER_TOKEN = 0.9;
 export const PROVIDER_RESPONSE_RESERVE_TOKENS = 6000;
 export const PROVIDER_IMAGE_CONTEXT_COST_CHARS = 4000;
 
+/**
+ * 主页默认图标：固定五项，与宿主 1.15.1 原生空白页的动作一一对应。
+ *
+ * 宿主 `empty` 视图的 `updateActions()` 是写死的五项（新建笔记、新建数据库、
+ * 新建白板、打开文件、打开网页浏览器），没有开放动作注册接口。这里不做核心插件
+ * 启用状态判断，五项一律默认出现：用户不需要的可在设置里自行删除；对应插件没开
+ * 时该项显示为不可用（现役 `available` 语义），不隐藏。
+ *
+ * 名称与图标按官方空白页显示：宿主空白页给切换器的文案是「打开文件」，图标依次为
+ * `square-pen` / `layout-list` / `layout-dashboard` / `search` / `globe-2`。
+ *
+ * 「关闭当前标签页」不在宿主清单里，不设默认；「新建标签页」放上去只会回到同一个
+ * 主页（`workspace:new-tab` 已从可固定命令里隐藏）。
+ */
 export const DEFAULT_HOME_PINNED_COMMANDS: HomePinnedCommandSetting[] = [
   {
     commandId: DEFAULT_HOME_ACTION_COMMAND_ID,
     labelOverride: "",
-    iconOverride: ""
+    iconOverride: "square-pen"
+  },
+  {
+    commandId: "bases:new-file",
+    labelOverride: "",
+    iconOverride: "layout-list"
+  },
+  {
+    commandId: "canvas:new-file",
+    labelOverride: "",
+    iconOverride: "layout-dashboard"
+  },
+  {
+    commandId: "switcher:open",
+    // 命令自身名为「快速切换: 打开快速切换」，官方空白页上显示的是「打开文件」。
+    labelOverride: "打开文件",
+    iconOverride: "search"
+  },
+  {
+    commandId: "webviewer:open",
+    labelOverride: "",
+    // 宿主该命令未注册 icon，空白页用的是 globe-2。
+    iconOverride: "globe-2"
   }
 ];
-export const URL_LAUNCHER_LIMIT = HOME_PINNED_COMMAND_LIMIT;
 export const SIDET_OPEN_CHAT_ACTION = "open-chat";
 export const SIDET_URL_LAUNCH_ACTION = "sidet-launch";
 

@@ -44,7 +44,7 @@ export interface MobileHomeLifecycleDiagnosticInput {
   composerInputState: boolean;
   ownership: {
     composerParent: "mobile-layer" | "chat-root" | "other" | "none";
-    capabilityParent: "composer-wrap" | "home" | "other" | "none";
+    miniCommandParent: "composer-wrap" | "home" | "other" | "none";
   };
   viewport: {
     innerWidth: number;
@@ -57,7 +57,7 @@ export interface MobileHomeLifecycleDiagnosticInput {
     content: MobileHomeDiagnosticRect | null;
     root: MobileHomeDiagnosticRect | null;
     slot: MobileHomeDiagnosticRect | null;
-    capability: MobileHomeDiagnosticRect | null;
+    miniCommand: MobileHomeDiagnosticRect | null;
     composer: MobileHomeDiagnosticRect | null;
     layer: MobileHomeDiagnosticRect | null;
   };
@@ -205,7 +205,7 @@ function cloneInput(
       content: cloneRect(input.geometry.content),
       root: cloneRect(input.geometry.root),
       slot: cloneRect(input.geometry.slot),
-      capability: cloneRect(input.geometry.capability),
+      miniCommand: cloneRect(input.geometry.miniCommand),
       composer: cloneRect(input.geometry.composer),
       layer: cloneRect(input.geometry.layer)
     },

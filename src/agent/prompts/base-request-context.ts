@@ -2,32 +2,42 @@ import type { MessageAttachment } from "../../types";
 
 export type SidetFileToolPromptMode = "off" | "compact" | "full";
 
-const FILE_TOOL_FULL_INTENT_PATTERNS: RegExp[] = [
-  /保存(?:成|为)?(?:一篇|一份)?笔记/,
-  /保存对话/,
-  /写入/,
-  /写到/,
-  /落盘/,
-  // “整理成一篇笔记 / 写一份笔记 / 做成一篇笔记”：中间常有量词，不能只匹配紧邻写法。
-  /(?:整理|写|生成|创建|保存|做成|变成)(?:成|为|到)?(?:一篇|一份|一个)?[^，。；\n]{0,8}笔记/,
-  /整理成笔记/,
-  /新建.*笔记/,
-  /创建.*笔记/,
-  /生成.*笔记/,
-  /再(?:帮我)?(?:创建|写|保存|生成|整理)/,
-  /(?:创建|写|保存|生成)一条/,
-  /一条.*笔记/,
-  /我要写入/,
-  /写入.*笔记/,
-  /追加/,
-  /覆盖/,
-  /替换/,
-  /更新.*笔记/i,
-  /create_note/i,
-  /append_note/i,
-  /replace_note/i
+/**
+ * 写入动作动词。单独命中**不算**写入意图：“覆盖率 / 写入放大 / 正则替换 /
+ * 追加背景 / 落盘是什么意思”都是普通问答，注入整套写入协议只会浪费预算并
+ * 诱导误出卡片。
+ */
+const WRITE_ACTION_PATTERN = /(?:保存|写入|写到|写进|追加|覆盖|替换|更新|新建|创建|生成|整理|做成|变成|存成|存到|存进|落盘|写)/;
+
+/**
+ * 强笔记对象。动作落到这些对象上，基本就是对 vault 的写入请求。
+ */
+const NOTE_TARGET_PATTERN = /(?:笔记|草稿|剪藏|\.canvas|我的库|vault)/i;
+
+/**
+ * 弱对象。它们常出现在普通文档 / 格式问答里，只有配上“保存 / 写入 / 存成 /
+ * 新建”这类明确落盘动作才算写入；“写一个 markdown 表格 / 生成文档 /
+ * 这个文档更新了吗”仍然按普通问答处理。
+ */
+const WEAK_NOTE_TARGET_PATTERN = /(?:文档|markdown|\bmd\b|\bcanvas\b)/i;
+
+/** 明确表示“把内容落到文件”的动作；与弱对象组合时才判定为写入。 */
+const EXPLICIT_SAVE_ACTION_PATTERN = /(?:保存|写入|写到|写进|追加|覆盖|替换|新建|创建|存成|存到|存进|落盘)/;
+
+/**
+ * 不依赖对象词也成立的说法：要么是明确的跟进祈使句，要么自带“笔记”量词。
+ * 这一层宁少不多——判成 compact 的代价只是一段更短的说明，判成 full 的代价
+ * 是 2k+ 字符注入和误出卡片。
+ */
+const EXPLICIT_WRITE_PHRASES: RegExp[] = [
+  // 裸“写”不在这里：“又写错了 / 继续写这个函数”是普通对话，不是写入请求。
+  /(?:再|又|继续)(?:帮我)?(?:创建|保存|生成|整理)(?![了过])/,
+  /(?:一篇|一条|一份)(?:完整|全新|新|独立)?的?(?:笔记|草稿)/,
+  /保存(?:这段|这次|这轮)?对话/,
+  /(?:create|append|replace)_note/i
 ];
 
+/** 外部注入的“执行模式”前缀本身就是写入指令；当前没有生产者，保留兼容旧调用方。 */
 const FILE_TOOL_FULL_CONTEXT_PREFIX_PATTERNS: RegExp[] = [
   /^执行模式：/m,
   /单条写入草稿/,
@@ -36,6 +46,13 @@ const FILE_TOOL_FULL_CONTEXT_PREFIX_PATTERNS: RegExp[] = [
 
 function normalizePromptContextText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+/** 动作与对象同时命中，或命中明确的跟进句式，才算写入请求。 */
+function isWriteRequest(text: string): boolean {
+  return (WRITE_ACTION_PATTERN.test(text) && NOTE_TARGET_PATTERN.test(text))
+    || (EXPLICIT_SAVE_ACTION_PATTERN.test(text) && WEAK_NOTE_TARGET_PATTERN.test(text))
+    || EXPLICIT_WRITE_PHRASES.some((pattern) => pattern.test(text));
 }
 
 export function buildSidetCurrentDateContext(now: Date = new Date()): string {
@@ -60,15 +77,13 @@ export function resolveSidetFileToolPromptMode(input: {
   attachments?: MessageAttachment[];
   requestContextPrefix?: string | null;
 }): SidetFileToolPromptMode {
-  const contentText = normalizePromptContextText([
-    input.text,
-    ...(input.attachments ?? []).map((attachment) => attachment.name)
-  ]
-    .join("\n")
-  );
+  const text = normalizePromptContextText(input.text);
   const requestContextPrefix = normalizePromptContextText(input.requestContextPrefix ?? "");
+  // 附件名不参与意图判定：插入一篇笔记当上下文后问“解释一下覆盖率”，
+  // 并不代表要写文件；有附件时只保证不落回 off。
+  const hasAttachments = (input.attachments?.length ?? 0) > 0;
 
-  if (!contentText && !requestContextPrefix) {
+  if (!text && !hasAttachments && !requestContextPrefix) {
     return "off";
   }
 
@@ -76,9 +91,7 @@ export function resolveSidetFileToolPromptMode(input: {
     return "full";
   }
 
-  return FILE_TOOL_FULL_INTENT_PATTERNS.some((pattern) => pattern.test(contentText))
-    ? "full"
-    : "compact";
+  return isWriteRequest(text) ? "full" : "compact";
 }
 
 export function joinSidetRequestContexts(...contexts: Array<string | null | undefined>): string | null {

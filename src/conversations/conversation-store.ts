@@ -30,13 +30,13 @@ import { ConversationStoreMessageRuntime } from "./conversation-store-message-ru
 interface AssistantChunkEvent {
   conversationId: string;
   messageId: string;
-  segment: "content" | "reasoning" | "meta";
+  segment: "content" | "reasoning" | "meta" | "hold";
   text: string;
 }
 
 export interface ConversationSnapshot {
   conversation: ConversationRecord;
-  streamingConversationId: string | null;
+  streamingConversationIds: string[];
 }
 
 export class ConversationStore {
@@ -49,21 +49,34 @@ export class ConversationStore {
     requireMessage: (conversation, messageId) => this.requireMessage(conversation, messageId),
     saveImmediately: (conversationId) => this.saveImmediately(conversationId),
     scheduleSave: (conversationId) => this.scheduleSave(conversationId),
-    getStreamingConversationId: () => this.streamingConversationId,
-    setStreamingConversationId: (conversationId) => {
-      this.streamingConversationId = conversationId;
+    getStreamingConversationId: (conversationId) => this.streamingConversationIds.has(conversationId),
+    setConversationStreaming: (conversationId, streaming) => {
+      if (streaming) {
+        this.streamingConversationIds.add(conversationId);
+        return;
+      }
+      this.streamingConversationIds.delete(conversationId);
     },
     emitStoreChange: () => {
       this.listeners.emit();
     },
     emitAssistantChunk: (event) => {
       this.assistantChunkListeners.emit(event);
+    },
+    clearContentHold: (messageId) => {
+      const conversationId = this.contentHolds.get(messageId);
+      if (conversationId) {
+        this.setAssistantContentHold(conversationId, messageId, false);
+      }
     }
   });
   private readonly saveTimers = new Map<string, number>();
   private readonly persistChains = new Map<string, Promise<void>>();
+  /** 正在压着协议块的 assistant 消息（消息 id → 会话 id）；纯内存瞬态。 */
+  private readonly contentHolds = new Map<string, string>();
   private folderPersistChain: Promise<void> | null = null;
-  private streamingConversationId: string | null = null;
+  /** 正在生成中的对话 id；可同时有多条，见 `MAX_CONCURRENT_STREAMS_*`。 */
+  private readonly streamingConversationIds = new Set<string>();
   private loadPromise: Promise<void> | null = null;
   private loaded = false;
 
@@ -135,7 +148,7 @@ export class ConversationStore {
     }
 
     this.loaded = true;
-    this.streamingConversationId = null;
+    this.streamingConversationIds.clear();
     this.listeners.emit();
   }
 
@@ -145,6 +158,39 @@ export class ConversationStore {
 
   subscribeAssistantChunk(listener: (event: AssistantChunkEvent) => void): () => void {
     return this.assistantChunkListeners.subscribe(listener);
+  }
+
+  /**
+   * 正文末尾是否正压着一个还没写完的协议块（`sidet-action`）。
+   *
+   * 只存内存、不写进 `MessageRecord`：这是"本轮生成进行中"的瞬态状态，
+   * 重载后既没有意义也不该被回放成"还在写"。键为消息 id。
+   */
+  setAssistantContentHold(conversationId: string, messageId: string, holding: boolean): void {
+    const wasHolding = this.contentHolds.has(messageId);
+    if (holding === wasHolding) {
+      return;
+    }
+    if (holding) {
+      this.contentHolds.set(messageId, conversationId);
+    } else {
+      this.contentHolds.delete(messageId);
+    }
+    this.assistantChunkListeners.emit({
+      conversationId,
+      messageId,
+      segment: "hold",
+      text: holding ? "1" : ""
+    });
+  }
+
+  isAssistantContentHeld(messageId: string): boolean {
+    return this.contentHolds.has(messageId);
+  }
+
+  /** 生成收尾 / 失败 / 任务切换时统一清掉，避免提示残留到下一个回答。 */
+  clearAssistantContentHold(conversationId: string, messageId: string): void {
+    this.setAssistantContentHold(conversationId, messageId, false);
   }
 
   getConversation(conversationId: string): ConversationRecord | null {
@@ -194,16 +240,16 @@ export class ConversationStore {
     });
   }
 
-  getStreamingConversationId(): string | null {
-    return this.streamingConversationId;
+  getStreamingConversationIds(): string[] {
+    return Array.from(this.streamingConversationIds);
   }
 
   isStreaming(): boolean {
-    return this.streamingConversationId !== null;
+    return this.streamingConversationIds.size > 0;
   }
 
   isConversationStreaming(conversationId: string | null): boolean {
-    return Boolean(conversationId) && this.streamingConversationId === conversationId;
+    return Boolean(conversationId) && this.streamingConversationIds.has(conversationId as string);
   }
 
   isConversationArchived(conversationId: string | null | undefined): boolean {
@@ -228,7 +274,7 @@ export class ConversationStore {
 
     return {
       conversation: cloneConversation(conversation),
-      streamingConversationId: this.streamingConversationId
+      streamingConversationIds: Array.from(this.streamingConversationIds)
     };
   }
 
@@ -236,7 +282,10 @@ export class ConversationStore {
     await this.ensureLoaded();
     const conversation = cloneConversation(snapshot.conversation);
     this.conversations.set(conversation.id, conversation);
-    this.streamingConversationId = snapshot.streamingConversationId;
+    this.streamingConversationIds.clear();
+    for (const conversationId of snapshot.streamingConversationIds) {
+      this.streamingConversationIds.add(conversationId);
+    }
     await this.saveImmediately(conversation.id);
     this.listeners.emit();
   }
@@ -457,9 +506,14 @@ export class ConversationStore {
     this.conversations.delete(conversationId);
     await this.files.deleteConversation(conversationId);
     this.persistChains.delete(conversationId);
+    for (const [messageId, ownerConversationId] of this.contentHolds) {
+      if (ownerConversationId === conversationId) {
+        this.contentHolds.delete(messageId);
+      }
+    }
 
-    if (this.streamingConversationId === conversationId) {
-      this.streamingConversationId = null;
+    if (this.streamingConversationIds.has(conversationId)) {
+      this.streamingConversationIds.delete(conversationId);
     }
 
     this.listeners.emit();

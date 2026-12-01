@@ -8,7 +8,7 @@ import { findAssistantMessageContent } from "./assistant-message-dom";
 import { renderMessageAttachments } from "./chat-attachment-rendering";
 import { getAssistantDisplayText } from "./assistant-process-events";
 import { computeMessageRevealScrollTop } from "./chat-view-layout-metrics";
-import { shouldDeferMessageMarkdown } from "./chat-view-render-policy";
+import { shouldAnimateMessageEntrance, shouldDeferMessageMarkdown } from "./chat-view-render-policy";
 import {
   buildVirtualMessageHeightSignature,
   estimateVirtualMessageHeight,
@@ -39,6 +39,12 @@ export type ChatViewScrollIntent =
   | "after-send"
   | "conversation-switch-or-initial-open"
   | "reveal-message";
+
+/**
+ * 入场标记的保留时长。必须略长于 CSS 动画（140ms），覆盖发送后紧接着的
+ * assistant 占位重绘，避免整个列表重建把动画截断成闪现。
+ */
+const MessageEnterHoldMs = 320;
 
 interface VirtualMessageItem {
   messageId: string;
@@ -118,6 +124,15 @@ export class ChatViewConversationRuntime {
   private lastOtherMessagesRevision: string | null = null;
   private lastFullRenderKey: string | null = null;
   private lastRenderedMessageCount = 0;
+  /**
+   * 仍在播放入场动画的消息 id → 到期时间。
+   *
+   * 发送会连续触发两次整段重绘（用户消息一次、assistant 占位一次），整个
+   * 消息列表会被重建。若只在首次渲染时加一次 `is-entering`，紧接着的重建
+   * 就会把类丢掉，动画被截断成"闪现"。这里按消息 id 记住仍在窗口内的消息，
+   * 重建时补回标记，动画得以连续；到期后自然不再补。
+   */
+  private readonly enteringMessageIds = new Map<string, number>();
   private markdownRenderGeneration = 0;
   private virtualConversationId: string | null = null;
   private virtualItems: VirtualMessageItem[] = [];
@@ -138,6 +153,7 @@ export class ChatViewConversationRuntime {
     this.hasConversationMessages = false;
     this.pendingScrollIntent = "none";
     this.pendingRevealMessageId = null;
+    this.enteringMessageIds.clear();
     this.clearRevealAlignment();
     this.clearDeferredMarkdownRender();
     this.clearVirtualWindow();
@@ -374,6 +390,12 @@ export class ChatViewConversationRuntime {
     return this.options.getMessagesListEl()?.querySelector<HTMLDivElement>(
       `.sidet-message[data-message-id="${messageId}"]`
     ) ?? null;
+  }
+
+  private findMessageContent(messageId: string): HTMLDivElement | null {
+    const itemEl = this.findMessageItem(messageId);
+    const contentEl = itemEl ? findAssistantMessageContent(itemEl) : null;
+    return contentEl instanceof HTMLDivElement ? contentEl : null;
   }
 
   private deferMessageMarkdown(
@@ -971,7 +993,18 @@ export class ChatViewConversationRuntime {
         content.removeClass("is-pending-reply");
         content.removeClass("-plain");
         content.addClass("markdown-rendered");
-        content.setText(displayText);
+        // 整页重绘不是"重新出字"：把出字进度对齐到已到达内容再画，避免把现有
+        // 正文当作新内容从 0 字重新放一遍。以前这里是 setText(displayText)，
+        // 绕过调度直接铺满，随后第一次流式 flush 又从 0 字重画，观感是正文
+        // 闪一下再渐显重写。
+        content.setText(this.options.assistantRendering.absorbStreamingReveal(displayText, message.id) || " ");
+        // 重挂载的正文已经是"旧内容"，不该再整体淡入一遍。
+        this.options.assistantRendering.settleStreamingTextFade(content);
+        // 全量渲染也要还原压块提示；否则重绘一次提示就消失，直到下一次块事件。
+        this.options.assistantRendering.syncContentHoldIndicator(
+          content,
+          this.options.controller.store.isAssistantContentHeld(message.id)
+        );
       } else {
         this.options.assistantRendering.setPendingAssistantPlaceholder(content);
       }
@@ -1100,6 +1133,8 @@ export class ChatViewConversationRuntime {
     if (!leafState.conversationId) {
       const composerSlotEl = this.options.renderHome(messagesListEl);
       this.options.setHomeComposerSlot(composerSlotEl);
+      // 回到主页是显式的状态切换，这时未兑现的滚动意图不再有意义。
+      this.clearPendingScrollIntent();
       this.applyNonMessageState(null, null);
       this.syncConversationChrome();
       return;
@@ -1124,6 +1159,9 @@ export class ChatViewConversationRuntime {
     }
 
     this.hasConversationMessages = true;
+    // 入场动画只在"本次渲染新增的消息"上播放；必须先取旧计数再覆盖。
+    // 切换会话时旧计数属于另一个对话，差值毫无意义，按 0 处理（全部不播）。
+    const previousMessageCount = isConversationChanged ? 0 : this.lastRenderedMessageCount;
     this.lastRenderedMessageCount = conversation.messages.length;
 
     let revealRenderPromise: Promise<void> | null = null;
@@ -1137,6 +1175,19 @@ export class ChatViewConversationRuntime {
       });
       item.setAttr("data-message-id", message.id);
       item.setAttr("data-message-index", String(messageIndex));
+      // 打开 / 切换会话是整段首次渲染，滚动重挂载的 DOM 也是新的；两者都不是
+      // 新消息，靠旧计数排除，避免长对话每次滚动都重播入场。
+      const shouldEnter = shouldAnimateMessageEntrance({ messageIndex, previousMessageCount });
+      if (shouldEnter) {
+        this.enteringMessageIds.set(message.id, Date.now() + MessageEnterHoldMs);
+      }
+      const nowTs = Date.now();
+      const enteringUntil = this.enteringMessageIds.get(message.id);
+      if (enteringUntil !== undefined && enteringUntil > nowTs) {
+        item.addClass("is-entering");
+      } else if (enteringUntil !== undefined) {
+        this.enteringMessageIds.delete(message.id);
+      }
       const entry: VirtualMessageItem = {
         messageId: message.id,
         messageIndex,
@@ -1349,7 +1400,7 @@ export class ChatViewConversationRuntime {
   handleAssistantChunkEvent(event: {
     conversationId: string;
     messageId: string;
-    segment: "content" | "reasoning" | "meta";
+    segment: "content" | "reasoning" | "meta" | "hold";
     text: string;
   }): void {
     const leafState = this.options.controller.getChatLeafState(this.options.leaf);
@@ -1360,6 +1411,19 @@ export class ChatViewConversationRuntime {
     const conversation = this.options.controller.store.getConversation(event.conversationId);
     const lastMessage = conversation?.messages[conversation.messages.length - 1] ?? null;
     if (!conversation || lastMessage?.id !== event.messageId || lastMessage.status !== "streaming") {
+      return;
+    }
+
+    // 压块信号只改末尾那组三点，不碰正文：正文没变化，走整篇重绘反而会
+    // 让已经稳定的段落重新解析一遍。
+    if (event.segment === "hold") {
+      const contentEl = this.findMessageContent(event.messageId);
+      if (contentEl) {
+        this.options.assistantRendering.syncContentHoldIndicator(
+          contentEl,
+          this.options.controller.store.isAssistantContentHeld(event.messageId)
+        );
+      }
       return;
     }
 
@@ -1392,7 +1456,10 @@ export class ChatViewConversationRuntime {
     this.lastRenderedMessageCount = 0;
     this.lastConversationId = conversationId;
     this.lastMessageRevision = messageRevision;
-    this.pendingScrollIntent = "none";
+    // 空态 / 恢复中也会走到这里。发送意图此时可能还没兑现：新对话发送时
+    // 控制器先建会话，消息尚未落下就渲染了一次空态；把它清掉会让紧随其后的
+    // 首条消息只剩 follow-latest，手机端首条消息就不跟到底部。意图由回底或
+    // 显式取消负责收口，这里不抢。
     this.options.setScrollPinnedToBottom(true);
   }
 

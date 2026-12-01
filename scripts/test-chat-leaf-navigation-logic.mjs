@@ -311,7 +311,8 @@ function createNativeNewTabHarness({ homepageExists, homepageActive }) {
   const outsideLeaf = { id: "outside" };
   const homepageLeaf = { id: "homepage" };
   let currentHomepageLeaf = homepageExists ? homepageLeaf : null;
-  let sidetHomepageOpenCount = 0;
+  let homepageCreateCount = 0;
+  let homepageFocusCount = 0;
   const nativeLeaves = [];
   const workspace = {
     activeLeaf: homepageActive ? homepageLeaf : outsideLeaf,
@@ -352,7 +353,12 @@ function createNativeNewTabHarness({ homepageExists, homepageActive }) {
     getHomepageLeaf: () => currentHomepageLeaf,
     getActiveChatLeaf: () => workspace.activeLeaf === homepageLeaf ? homepageLeaf : null,
     openNewChatTab: async () => {
-      sidetHomepageOpenCount += 1;
+      // 与现役 openNewChatTab 同义：已有主页只聚焦，没有才创建。
+      if (currentHomepageLeaf) {
+        homepageFocusCount += 1;
+      } else {
+        homepageCreateCount += 1;
+      }
       await Promise.resolve();
       currentHomepageLeaf = homepageLeaf;
       workspace.activeLeaf = homepageLeaf;
@@ -366,7 +372,8 @@ function createNativeNewTabHarness({ homepageExists, homepageActive }) {
     leafNavigation,
     homepageLeaf,
     nativeLeaves,
-    getSidetHomepageOpenCount: () => sidetHomepageOpenCount
+    getSidetHomepageCreateCount: () => homepageCreateCount,
+    getSidetHomepageFocusCount: () => homepageFocusCount
   };
 }
 
@@ -395,28 +402,28 @@ async function runNativeNewTabActions(module, options, actionCount, trigger = "c
   }
 }
 
-async function assertNativeNewTabUsesThreeStateRouting(module) {
+async function assertNativeNewTabAlwaysLandsOnHomepage(module) {
   const missingHomepage = await runNativeNewTabActions(module, {
     homepageExists: false,
     homepageActive: false
   }, 1);
-  assert.equal(missingHomepage.getSidetHomepageOpenCount(), 1, "new tab should create the Sidet homepage when none exists");
-  assert.equal(missingHomepage.nativeLeaves.length, 0, "the first new-tab action should not create a native blank leaf");
+  assert.equal(missingHomepage.getSidetHomepageCreateCount(), 1, "new tab should create the Sidet homepage when none exists");
+  assert.equal(missingHomepage.nativeLeaves.length, 0, "new tab must not create a native blank leaf");
 
   const backgroundHomepage = await runNativeNewTabActions(module, {
     homepageExists: true,
     homepageActive: false
   }, 1);
-  assert.equal(backgroundHomepage.getSidetHomepageOpenCount(), 1, "new tab should focus the existing Sidet homepage when it is in the background");
-  assert.equal(backgroundHomepage.nativeLeaves.length, 0, "a background Sidet homepage should be focused before native blank tabs are released");
+  assert.equal(backgroundHomepage.getSidetHomepageFocusCount(), 1, "new tab should focus the existing Sidet homepage when it is in the background");
+  assert.equal(backgroundHomepage.nativeLeaves.length, 0, "a background Sidet homepage should be focused instead of opening a native blank tab");
   assert.equal(backgroundHomepage.app.workspace.activeLeaf, backgroundHomepage.homepageLeaf, "the existing Sidet homepage should become active");
 
   const activeHomepage = await runNativeNewTabActions(module, {
     homepageExists: true,
     homepageActive: true
   }, 1);
-  assert.equal(activeHomepage.getSidetHomepageOpenCount(), 0, "an already active Sidet homepage should not be reopened");
-  assert.equal(activeHomepage.nativeLeaves.length, 1, "an already active Sidet homepage should release one native blank tab");
+  assert.equal(activeHomepage.getSidetHomepageFocusCount(), 1, "new tab should re-focus the current homepage instead of opening a native blank tab");
+  assert.equal(activeHomepage.nativeLeaves.length, 0, "the Sidet homepage replaces the native blank page; no native leaf is ever released");
 }
 
 async function assertRapidNewTabActionsAreSerialized(module) {
@@ -424,15 +431,15 @@ async function assertRapidNewTabActionsAreSerialized(module) {
     homepageExists: false,
     homepageActive: false
   }, 2);
-  assert.equal(missingHomepage.getSidetHomepageOpenCount(), 1, "rapid actions should create only one Sidet homepage");
-  assert.equal(missingHomepage.nativeLeaves.length, 1, "the second rapid action should observe the focused homepage and open a native blank tab");
+  assert.equal(missingHomepage.getSidetHomepageCreateCount(), 1, "rapid actions should create only one Sidet homepage");
+  assert.equal(missingHomepage.nativeLeaves.length, 0, "rapid actions must not create native blank leaves");
 
   const backgroundHomepage = await runNativeNewTabActions(module, {
     homepageExists: true,
     homepageActive: false
   }, 2, "checkCallback");
-  assert.equal(backgroundHomepage.getSidetHomepageOpenCount(), 1, "the first rapid action should focus the background homepage once");
-  assert.equal(backgroundHomepage.nativeLeaves.length, 1, "the second rapid action should open one native blank tab after focus completes");
+  assert.equal(backgroundHomepage.getSidetHomepageFocusCount(), 2, "each rapid action should focus the single existing homepage");
+  assert.equal(backgroundHomepage.nativeLeaves.length, 0, "no rapid action may open a native blank tab after the homepage takeover");
 }
 
 function createFallbackLeaf(id, rootSplit, type = "empty") {
@@ -452,7 +459,7 @@ function createFallbackLeaf(id, rootSplit, type = "empty") {
   };
 }
 
-async function assertNativeEmptyLeafFallbackUsesPreviousActiveLeaf(module) {
+async function assertNativeEmptyLeafFallbackUsesHomepageTakeover(module) {
   async function runScenario(originKind, navigateCandidate = false) {
     const rootSplit = {};
     const homepageLeaf = createFallbackLeaf("homepage", rootSplit, "sidet-chat-view");
@@ -509,8 +516,8 @@ async function assertNativeEmptyLeafFallbackUsesPreviousActiveLeaf(module) {
   assert.equal(sideFocusedHomepage.candidateLeaf.detached, true, "the transient empty leaf should be removed when focus came from a side dock");
 
   const activeHomepage = await runScenario("homepage");
-  assert.equal(activeHomepage.homepageFocusCount, 0, "the fallback should not refocus an already active Sidet homepage");
-  assert.equal(activeHomepage.candidateLeaf.detached, false, "a new native empty leaf should remain when the Sidet homepage was already active");
+  assert.equal(activeHomepage.homepageFocusCount, 1, "the homepage takeover should re-focus the single homepage even when it is already active");
+  assert.equal(activeHomepage.candidateLeaf.detached, true, "no second homepage may survive: the transient empty leaf is removed");
 
   const fileNavigation = await runScenario("outside", true);
   assert.equal(fileNavigation.homepageFocusCount, 0, "a new leaf that immediately starts file navigation should leave the Sidet takeover path");
@@ -528,9 +535,9 @@ async function main() {
     await assertBrowserRestoreKeepsOneSidebarLeaf(module);
     assertStartupAndCommandEntrypointsAreRegistered();
     const takeoverModule = await loadBundledModule("src/workspace/workspace-native-new-tab-takeover.ts");
-    await assertNativeNewTabUsesThreeStateRouting(takeoverModule);
+    await assertNativeNewTabAlwaysLandsOnHomepage(takeoverModule);
     await assertRapidNewTabActionsAreSerialized(takeoverModule);
-    await assertNativeEmptyLeafFallbackUsesPreviousActiveLeaf(takeoverModule);
+    await assertNativeEmptyLeafFallbackUsesHomepageTakeover(takeoverModule);
     console.log("chat leaf navigation logic test passed");
   } finally {
     for (const tempDir of tempDirs) {

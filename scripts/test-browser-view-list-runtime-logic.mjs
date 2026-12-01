@@ -52,7 +52,7 @@ function createRow() {
   };
 }
 
-function entries({ title = "Alpha", pinned = false, folderId = null, folderName = "工作", folderCount = 1 } = {}) {
+function entries({ title = "Alpha", pinned = false, folderId = null, folderName = "工作", folderCount = 1, streaming = false } = {}) {
   return {
     folders: [
       {
@@ -66,7 +66,8 @@ function entries({ title = "Alpha", pinned = false, folderId = null, folderName 
         id: "conversation-a",
         title,
         folderId,
-        isPinned: pinned
+        isPinned: pinned,
+        isStreaming: streaming
       },
       {
         id: "conversation-b",
@@ -114,6 +115,17 @@ async function main() {
 
   // Conversation folder change must force a full render.
   assert.equal(runtime.tryPatchRenderedActiveConversation(entries({ folderId: "folder-1" }), "conversation-b", rows), false);
+
+  // Streaming state change must force a full render so the pulse appears / clears.
+  assert.equal(runtime.tryPatchRenderedActiveConversation(entries({ streaming: true }), "conversation-b", rows), false);
+  runtime.markRendered(entries({ streaming: true }), "conversation-b");
+  assert.equal(
+    runtime.tryPatchRenderedActiveConversation(entries({ streaming: true }), "conversation-b", rows),
+    true,
+    "unchanged streaming state should still allow the active-row patch"
+  );
+  assert.equal(runtime.tryPatchRenderedActiveConversation(entries({ streaming: false }), "conversation-b", rows), false);
+  runtime.markRendered(entries(), "conversation-b");
 
   // Row order change must force a full render.
   const reordered = entries();
@@ -199,7 +211,8 @@ async function main() {
         }
       ],
       getSummariesInFolder: () => [],
-      searchMessageContent: () => searchEntries.messageHits
+      searchMessageContent: () => searchEntries.messageHits,
+      isConversationStreaming: (conversationId) => conversationId === "conversation-a"
     }
   });
   searchRuntime.setSearchQuery("检索");
@@ -209,6 +222,11 @@ async function main() {
     visible.summaries.map((summary) => summary.id),
     ["conversation-a"],
     "search mode should filter titles globally"
+  );
+  assert.equal(
+    visible.summaries[0].isStreaming,
+    true,
+    "search-mode summaries must carry the live streaming state"
   );
   assert.equal(visible.messageHits.length, 1, "search mode should expose message hits");
   assert.equal(visible.messageHits[0].messageId, "message-1");

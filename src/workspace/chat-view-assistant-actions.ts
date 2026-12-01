@@ -1,9 +1,11 @@
-import { App, ButtonComponent, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
+import { App, ButtonComponent, Menu, Notice, setIcon, TFile, type WorkspaceLeaf } from "obsidian";
 import { PLUGIN_ID } from "../constants";
 import { getAssistantDisplayText } from "../conversations/assistant-visible-text";
-import type { ConversationRecord, MessageRecord } from "../types";
+import type { ConversationRecord, MessageRecord, MessageSource } from "../types";
 import {
   classifyAssistantError,
+  describeMessageSource,
+  describeSourceReadDepth,
   getAnswerActionPlan,
   getAnswerVersionInfo,
   getSourceSummary,
@@ -59,9 +61,11 @@ export class ChatViewAssistantActions {
 
     const signature = sources
       .map((source) => [
+        source.kind ?? "",
         source.title,
         source.url ?? "",
         source.host ?? "",
+        source.path ?? "",
         source.note ?? "",
         source.readDepth ?? ""
       ].join("~"))
@@ -87,15 +91,12 @@ export class ChatViewAssistantActions {
       cls: "sidet-answer-sources-body markdown-rendered"
     });
     const lines = sources.map((source, sourceIndex) => {
-      const title = (source.title || source.url || "来源")
-        .replace(/\[/g, "［")
-        .replace(/\]/g, "］");
-      const link = source.url ? `[${title}](${source.url})` : title;
-      const host = source.host ? ` — ${source.host}` : "";
-      return `${sourceIndex + 1}. ${link}${host}`;
+      const entry = describeMessageSource(source);
+      const host = entry.host ? ` — ${entry.host}` : "";
+      return `${sourceIndex + 1}. ${entry.link}${host}`;
     });
     if (summary.fullCount === 0) {
-      lines.push("", "> 以上为本次检索到的结果，回答可能基于摘要，未逐页核对。");
+      lines.push("", this.buildSummaryCaveat(summary.noteSummaryCount, summary.webSummaryCount));
     }
     const markdown = lines.join("\n");
     const renderBody = () => {
@@ -103,7 +104,9 @@ export class ChatViewAssistantActions {
         return;
       }
       listEl.setAttribute("data-rendered", "true");
-      this.options.renderMarkdown(listEl, markdown);
+      void Promise.resolve(this.options.renderMarkdown(listEl, markdown)).then(() => {
+        this.bindNoteSourceClicks(listEl, sources);
+      });
     };
     detailsEl.addEventListener("toggle", () => {
       if (detailsEl.open) {
@@ -118,6 +121,43 @@ export class ChatViewAssistantActions {
       // 来源在自动联网过程中会继续增长；重建时保留用户已展开的状态。
       detailsEl.open = true;
       renderBody();
+    }
+  }
+
+  private buildSummaryCaveat(noteSummaryCount: number, webSummaryCount: number): string {
+    if (noteSummaryCount > 0 && webSummaryCount > 0) {
+      return "> 以上为本次检索到的内容，回答可能基于摘要或命中片段，未核对全文。";
+    }
+    if (noteSummaryCount > 0) {
+      return "> 以上为本次检索到的笔记，回答可能基于命中片段，未读全文核对。";
+    }
+    return "> 以上为本次检索到的结果，回答可能基于摘要，未逐页核对。";
+  }
+
+  /** 笔记条目没有外链，整行可点击；点击用宿主新标签页打开原笔记。 */
+  private bindNoteSourceClicks(listEl: HTMLElement, sources: readonly MessageSource[]): void {
+    const items = Array.from(listEl.querySelectorAll("ol > li"));
+    sources.forEach((source, index) => {
+      if (source.kind !== "note" || !source.path) {
+        return;
+      }
+      const item = items[index];
+      if (!(item instanceof HTMLElement)) {
+        return;
+      }
+      item.addClass("sidet-answer-source-note");
+      item.addEventListener("click", (event) => {
+        event.preventDefault();
+        this.openNoteSource(source.path as string);
+      });
+    });
+  }
+
+  private openNoteSource(path: string): void {
+    const app = this.options.controller.getApp();
+    const file = app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile) {
+      void app.workspace.getLeaf("tab").openFile(file);
     }
   }
 
@@ -240,13 +280,9 @@ export class ChatViewAssistantActions {
     }
     if (includeSources && message.sources?.length) {
       const sourceLines = message.sources.map((source, index) => {
-        const title = (source.title || source.url || "来源")
-          .replace(/\[/g, "［")
-          .replace(/\]/g, "］");
-        const link = source.url ? `[${title}](${source.url})` : title;
-        const host = source.host ? ` — ${source.host}` : "";
-        const depth = source.readDepth === "full" ? "（已读全文）" : "（仅摘要）";
-        return `${index + 1}. ${link}${host}${depth}`;
+        const entry = describeMessageSource(source);
+        const host = entry.host ? ` — ${entry.host}` : "";
+        return `${index + 1}. ${entry.link}${host}${describeSourceReadDepth(source)}`;
       });
       text = `${text}\n\n**来源**\n\n${sourceLines.join("\n")}`;
     }

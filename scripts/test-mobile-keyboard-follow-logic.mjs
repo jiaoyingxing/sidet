@@ -934,7 +934,7 @@ function assertMobileHomeLifecycleProbeIsBounded(diagnostics) {
     composerInputState: true,
     ownership: {
       composerParent: "mobile-layer",
-      capabilityParent: "composer-wrap"
+      miniCommandParent: "composer-wrap"
     },
     viewport: {
       innerWidth: 390,
@@ -947,7 +947,7 @@ function assertMobileHomeLifecycleProbeIsBounded(diagnostics) {
       content: null,
       root: null,
       slot: null,
-      capability: null,
+      miniCommand: null,
       composer: null,
       layer: null
     }
@@ -984,7 +984,7 @@ function assertMobileHomeLifecycleProbeCarriesBoundedElementSignatures(
     composerInputState: true,
     ownership: {
       composerParent: "mobile-layer",
-      capabilityParent: "composer-wrap"
+      miniCommandParent: "composer-wrap"
     },
     viewport: {
       innerWidth: 390,
@@ -997,7 +997,7 @@ function assertMobileHomeLifecycleProbeCarriesBoundedElementSignatures(
       content: null,
       root: null,
       slot: null,
-      capability: null,
+      miniCommand: null,
       composer: null,
       layer: null
     }

@@ -5,7 +5,7 @@ import {
   renderDraftAttachmentStrip,
   type DraftLeadingChip
 } from "./chat-attachment-rendering";
-import { openChatContextMenu, openWebpageAttachmentModal } from "./chat-context-menu";
+import { openChatContextMenu } from "./chat-context-menu";
 import { createIconButton } from "./icon-button";
 import {
   createHiddenImageInput,
@@ -80,18 +80,6 @@ export class ChatViewContextIntake {
     this.options.syncComposerButtons();
   }
 
-  clearDraftWebpageAttachments(): void {
-    const nextAttachments = this.draftAttachments.filter(
-      (attachment) => attachment.type !== "webpage"
-    );
-    if (nextAttachments.length === this.draftAttachments.length) {
-      return;
-    }
-    this.draftAttachments = nextAttachments;
-    this.syncDraftAttachmentChips();
-    this.options.syncComposerButtons();
-  }
-
   closeContextMenu(): void {
     this.contextMenuClose?.();
     this.contextMenuClose = null;
@@ -116,22 +104,6 @@ export class ChatViewContextIntake {
 
   openWebpageAttachmentPreview(attachment: WebpageMessageAttachment): void {
     new WebpageAttachmentPreviewModal(this.options.controller, attachment).open();
-  }
-
-  openWebpageAttachmentPicker(): void {
-    openWebpageAttachmentModal({
-      controller: this.options.controller,
-      onAddWebpageAttachment: (url) => {
-        void this.addWebpageAttachmentFromUrl(url);
-      },
-      onHoldAttachmentPicker: () => {
-        this.options.holdMobileComposerForAttachmentPicker();
-      },
-      onCancelAttachmentPicker: () => {
-        this.options.holdMobileComposerForAttachmentPicker(300);
-        this.options.restoreComposerFocusAfterAttachment();
-      }
-    });
   }
 
   syncDraftAttachmentChips(): void {

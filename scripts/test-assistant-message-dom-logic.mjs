@@ -101,7 +101,45 @@ async function main() {
     labelEl: null
   });
 
+  assertInnerScrollSurfaceDetection(module);
+
   console.log("assistant message dom logic test passed");
+}
+
+/**
+ * 消息内部的可滚动阅读区：手势落在这里时，聊天不能把它当成"用户在滚页面"。
+ * 三个区域都是限高内滚的容器，区域外的点击 / 滚轮仍走普通滚动语义。
+ */
+function assertInnerScrollSurfaceDetection(module) {
+  const makeElement = (surface) => ({
+    closest(selector) {
+      return selector.includes(surface) ? { matched: surface } : null;
+    }
+  });
+
+  for (const surface of [
+    ".sidet-message-meta-panel-body",
+    ".sidet-answer-sources-body",
+    ".sidet-agent-action-diff"
+  ]) {
+    assert.equal(
+      module.isInsideInnerScrollSurface(makeElement(surface)),
+      true,
+      `gesture inside ${surface} should count as inner-surface reading`
+    );
+  }
+
+  assert.equal(
+    module.isInsideInnerScrollSurface({ closest: () => null }),
+    false,
+    "gesture outside any inner surface should keep the normal scroll semantics"
+  );
+  assert.equal(module.isInsideInnerScrollSurface(null), false, "missing event target should not throw");
+  assert.equal(
+    module.isInsideInnerScrollSurface({}),
+    false,
+    "a non-Element target should not be treated as an inner surface"
+  );
 }
 
 try {

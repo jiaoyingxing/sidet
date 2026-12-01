@@ -17,7 +17,7 @@ import {
 import { SecretStorageService } from "./secret-storage";
 import { detectSettingsTrack, resolveSettingsRerenderAction } from "./settings-track";
 import { bindDeferredSettingInput, disableTextAssistance } from "./setting-input-utils";
-import { HomePinnedCommandsSection } from "./setting-tab-home-section";
+import { UrlLauncherSection } from "./setting-tab-url-launcher-section";
 import {
   configureAutoWebSearchRow,
   configureProviderModelRow,
@@ -68,7 +68,7 @@ function configureAboutContactButton(
 }
 
 export class DialogSettingTab extends PluginSettingTab {
-  private readonly homeSection: HomePinnedCommandsSection;
+  private readonly urlLauncherSection: UrlLauncherSection;
   private providerSectionEl: HTMLElement | null = null;
   /** 声明式「模型服务」页的模型列表挂载点（行内重建用；宿主重建子页时由 render 重置）。 */
   private declarativeModelListEl: HTMLElement | null = null;
@@ -115,7 +115,7 @@ export class DialogSettingTab extends PluginSettingTab {
     this.observeRootRowIcons();
     // 行内刷新兜底全部改轨道感知（display() 仅 <1.13 合法；声明式轨道走 update()，
     // 见 rerenderTrack 注释）。
-    this.homeSection = new HomePinnedCommandsSection(app, plugin, () => this.rerenderTrack());
+    this.urlLauncherSection = new UrlLauncherSection(app, plugin, () => this.rerenderTrack());
   }
 
   override display(): void {
@@ -123,7 +123,7 @@ export class DialogSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.addClass("sidet-settings");
 
-    this.homeSection.render(containerEl);
+    this.urlLauncherSection.render(containerEl);
     this.providerSectionEl = containerEl.createDiv();
     this.renderProviderSection();
     this.renderStorageGroup(containerEl);
@@ -135,10 +135,11 @@ export class DialogSettingTab extends PluginSettingTab {
    * 声明式设置定义（Obsidian ≥1.13；d.ts 1.13.1：`getSettingDefinitions`／
    * `update()`／`settingItems` 均为 @since 1.13.0，与本仓声明式可用门一致）。
    *
-   * 六子页：主页 / URL 启动 / 模型服务 / 数据导出 / 关于 / 使用须知。
-   * 动态主体采用「单行承载列表」（`items`＋render 回调），数据导出、关于与
-   * 使用须知纯正文行直接声明（进设置搜索索引）；关于页作者行带联系方式钮
-   * 走 render。<1.13 回落 display() 保持平铺形态（多一段「使用须知」组）。
+   * 五子页：URL 启动 / 模型服务｜数据导出 / 关于 / 使用须知（2026-12-01 起
+   * 「主页」页退场：快捷方式的增删改与排序回到主页自身）。动态主体采用
+   * 「单行承载列表」（`items`＋render 回调），数据导出、关于与使用须知纯正文
+   * 行直接声明（进设置搜索索引）；关于页作者行带联系方式钮走 render。
+   * <1.13 回落 display() 保持平铺形态（多一段「使用须知」组）。
    */
   override getSettingDefinitions(): SettingDefinitionItem[] {
     // 声明式路径下 display() 不被调用，容器作用域类在此补挂（幂等；与回落
@@ -147,24 +148,11 @@ export class DialogSettingTab extends PluginSettingTab {
     // 关于页三行同型：产品行 desc 为「版本 x.y.z」，作者行带
     // GitHub／小红书图标钮。
     return [
-      // 根级＝两级分组（3+3 对称）：前三页一组，数据导出／关于／
-      // 使用须知三页一组；组对象不带 name/desc，仅承载间隔分档。
+      // 根级＝两级分组（2+3）：URL 启动／模型服务一组，数据导出／关于／
+      // 使用须知一组；组对象不带 name/desc，仅承载间隔分档。
       {
         type: "group",
         items: [
-          {
-            type: "page",
-            name: SETTINGS_ROOT_PAGE.home,
-            desc: "固定到主页快捷方式的命令。",
-            items: [
-              {
-                name: "主页快捷方式",
-                desc: this.homeSection.getHomePinnedCommandDescription(),
-                render: (setting) =>
-                  this.homeSection.configureHomePinnedRow(setting),
-              },
-            ],
-          },
           {
             type: "page",
             name: SETTINGS_ROOT_PAGE.url,
@@ -172,9 +160,9 @@ export class DialogSettingTab extends PluginSettingTab {
             items: [
               {
                 name: "URL 启动入口",
-                desc: this.homeSection.getUrlLauncherDescription(),
+                desc: this.urlLauncherSection.getUrlLauncherDescription(),
                 render: (setting) =>
-                  this.homeSection.configureUrlLauncherRow(setting),
+                  this.urlLauncherSection.configureUrlLauncherRow(setting),
               },
             ],
           },

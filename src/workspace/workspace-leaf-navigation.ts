@@ -242,7 +242,7 @@ export class WorkspaceLeafNavigation {
       return lastFocusedChatLeaf;
     }
 
-    return this.getRootChatLeaves().find((leaf) => this.isHomepageLeaf(leaf)) ?? null;
+    return this.getChatLeaves().find((leaf) => this.isHomepageLeaf(leaf)) ?? null;
   }
 
   getChatLeaves(): WorkspaceLeaf[] {
@@ -394,16 +394,15 @@ export class WorkspaceLeafNavigation {
     return null;
   }
 
-  private getRootChatLeaves(): WorkspaceLeaf[] {
-    return this.getChatLeaves()
-      .filter((leaf) => leaf.getContainer() === this.app.workspace.rootSplit);
-  }
-
+  /**
+   * 主页＝任意中央（非侧栏）聊天叶且没有对话 id。不限根分栏：主页被拖进分屏后
+   * 仍是同一个主页，再点新建标签只应聚焦它，不再造第二个（2026-11-30 单主页）。
+   */
   private isHomepageLeaf(leaf: WorkspaceLeaf | null): leaf is WorkspaceLeaf {
     return Boolean(
       leaf &&
       leaf.getViewState().type === CHAT_VIEW_TYPE &&
-      leaf.getContainer() === this.app.workspace.rootSplit &&
+      !isLeafInSideDock(leaf) &&
       this.runtime.getChatLeafState(leaf).conversationId === null
     );
   }

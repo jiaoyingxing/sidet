@@ -21,6 +21,8 @@ import {
 import { bindMobileModalKeyboardDismissal } from "../shared/modal/mobile-modal-keyboard";
 import { ModalCloseGuard } from "../shared/modal/modal-close-guard";
 import { confirmSidetModalDiscard } from "../shared/modal/modal-discard-guard";
+import { detectAgentActionTargetFormat, checkAgentActionTarget } from "../agent/actions/agent-action-target";
+import { validateJsonCanvas } from "../agent/actions/json-canvas";
 import { renderAgentActionDiff, renderAgentActionNewContent } from "./agent-action-render";
 import type { WorkspaceController } from "./workspace-controller";
 
@@ -163,7 +165,6 @@ export class AgentActionPreviewModal extends Modal {
     return this.contentDraft !== this.preview.content
       || this.resolveTargetPath() !== normalizeAgentActionTargetPath(this.preview.targetPath);
   }
-
   private isPathEditable(): boolean {
     return this.preview.targetPathEditable !== false;
   }
@@ -299,10 +300,21 @@ export class AgentActionPreviewModal extends Modal {
   }
 
   private renderReadOnly(viewEl: HTMLElement): void {
+    // 格式从当前路径重新判定：用户可以在「手动修改」里把目标改成 .canvas。
+    const format = detectAgentActionTargetFormat(this.resolveTargetPath())
+      ?? this.preview.targetFormat
+      ?? "markdown";
     if (this.preview.kind === "create-note") {
       renderAgentActionNewContent(viewEl, this.contentDraft, (parentEl, markdown) => {
         void this.renderMarkdown(parentEl, markdown);
-      });
+      }, format);
+      return;
+    }
+    // 画布的逐行 JSON 差异没有阅读价值，覆盖时直接给新画布的结构摘要。
+    if (format === "canvas") {
+      renderAgentActionNewContent(viewEl, this.contentDraft, (parentEl, markdown) => {
+        void this.renderMarkdown(parentEl, markdown);
+      }, format);
       return;
     }
     if (this.noChanges) {
@@ -354,6 +366,24 @@ export class AgentActionPreviewModal extends Modal {
       return;
     }
 
+    // 格式闸与执行器同源：用户在编辑框里改了后缀，这里就按新后缀判定，
+    // 不让“看起来能点、点了才报错”的按钮出现。
+    const formatCheck = checkAgentActionTarget(path, this.preview.kind === "append-note" ? "append-note" : "replace-note");
+    if (!formatCheck.ok) {
+      this.targetChecked = true;
+      this.targetInvalid = true;
+      this.conflictMessage = formatCheck.message;
+      this.finishRefresh();
+      return;
+    }
+    if (formatCheck.format === "canvas" && !validateJsonCanvas(this.contentDraft).ok) {
+      this.targetChecked = true;
+      this.targetInvalid = true;
+      this.conflictMessage = "画布内容不合法，写入前需要是合法的 JSON Canvas。";
+      this.finishRefresh();
+      return;
+    }
+
     const file = this.app.vault.getAbstractFileByPath(path);
     if (this.preview.kind === "create-note") {
       this.targetChecked = true;
@@ -363,7 +393,7 @@ export class AgentActionPreviewModal extends Modal {
       return;
     }
 
-    if (!(file instanceof TFile) || file.extension !== "md") {
+    if (!(file instanceof TFile) || detectAgentActionTargetFormat(file.path) === null) {
       this.targetChecked = true;
       this.targetInvalid = true;
       this.conflictMessage = this.preview.kind === "replace-note"

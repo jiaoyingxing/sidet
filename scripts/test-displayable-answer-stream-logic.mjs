@@ -173,6 +173,73 @@ function assertBareFenceNeverReachesVisibleText(module) {
   );
 }
 
+function assertContentHoldTracksUnfinishedProtocolBlock(module) {
+  // 模型开始写 sidet-action 后整块正文（含待写入的笔记全文）都不能露给用户，
+  // 可见正文停止增长。界面要靠这个信号保留加载提示，否则这几秒完全没有反馈，
+  // 块写完又突然弹出卡片。
+  const answer = module.resolveDisplayableAnswer("好的，我来整理。\n\n```sidet-action\ntool: create_note");
+  assert.equal(answer.text, "好的，我来整理。", "the unfinished action block stays hidden");
+  assert.equal(answer.holding, true, "an unfinished protocol block must report holding");
+
+  const settled = module.resolveDisplayableAnswer("好的，我来整理。\n\n```sidet-action\ntool: create_note\n```");
+  assert.equal(settled.holding, false, "a finished block no longer holds the body");
+
+  // 普通代码块输入到一半也会被同一个判断压住，但它随后会正常放行；这里固定
+  // 「未确认是 sidet- 协议块时不报 holding」，否则每个代码块开头都会闪一下三点。
+  assert.equal(
+    module.resolveDisplayableAnswer("示例：\n```").holding,
+    false,
+    "a bare fence without a sidet- tag is not yet a confirmed protocol block"
+  );
+  assert.equal(
+    module.resolveDisplayableAnswer("示例：\n```si").holding,
+    false,
+    "a partial sidet- tag is still not a confirmed protocol block"
+  );
+  assert.equal(
+    module.resolveDisplayableAnswer("示例：\n```sidet-").holding,
+    true,
+    "a partial sidet- tag that can only become sidet-* reports holding"
+  );
+  assert.equal(
+    module.resolveDisplayableAnswer("示例：\n```sidet-action\ntool: create_note").holding,
+    true,
+    "a confirmed sidet-action block reports holding while unfinished"
+  );
+  assert.equal(
+    module.resolveDisplayableAnswer("示例：\n```js\nconst a = 1;\n```").holding,
+    false,
+    "a real code block releases the hold once its closing fence arrives"
+  );
+
+  const holds = [];
+  const streamer = module.createDisplayableAnswerStreamer(() => undefined, {
+    onHoldChange: (holding) => holds.push(holding)
+  });
+  streamer.sync("好的，我来整理。");
+  assert.deepEqual(holds, [], "plain prose must not report a hold");
+  streamer.sync("好的，我来整理。\n\n```");
+  assert.deepEqual(holds, [], "a bare fence must not flash the hold indicator");
+  streamer.sync("好的，我来整理。\n\n```sidet-action\ntool: create_note");
+  assert.deepEqual(holds, [true], "confirming the action block reports holding once");
+  streamer.sync("好的，我来整理。\n\n```sidet-action\ntool: create_note\ntargetPath: A.md");
+  assert.deepEqual(holds, [true], "repeat syncs while still holding must not re-notify");
+  streamer.finish("好的，我来整理。\n\n```sidet-action\ntool: create_note\ntargetPath: A.md\n```");
+  assert.deepEqual(holds, [true, false], "finishing the block releases the hold");
+}
+
+function assertHoldReleasedOnAbort(module) {
+  // finish 之外，流式中止也不会走 finish；调用方负责在异常路径显式释放。
+  // 这里只固定"finish 一定释放"这一条，异常路径由工具循环测试覆盖。
+  const holds = [];
+  const streamer = module.createDisplayableAnswerStreamer(() => undefined, {
+    onHoldChange: (holding) => holds.push(holding)
+  });
+  streamer.sync("先说明。\n\n```sidet-action\ntool: create_note");
+  streamer.finish("先说明。\n\n```sidet-action\ntool: create_note");
+  assert.deepEqual(holds, [true, false], "finish releases the hold even when the block is still incomplete");
+}
+
 async function main() {
   try {
     const module = await loadBundledModule("src/agent/web-search/displayable-answer-stream.ts");
@@ -182,6 +249,8 @@ async function main() {
     assertResearchPreambleHoldsBareProtocol(module);
     assertStreamerEmitsVisibleDiffOnly(module);
     assertBareFenceNeverReachesVisibleText(module);
+    assertContentHoldTracksUnfinishedProtocolBlock(module);
+    assertHoldReleasedOnAbort(module);
     console.log("displayable answer stream logic test passed");
   } finally {
     for (const tempDir of tempDirs) {

@@ -35,33 +35,75 @@ function assertToolActionPrompts(module) {
   assert.match(fullContext, /外层用三个反引号/);
   assert.match(fullContext, /卡片会展示完整预览并等待用户确认/);
   assert.match(fullContext, /不要写“同上”“见上文”“完整内容如上述预览”/);
-  assert.match(fullContext, /没有可靠来源就省略 sources/);
-  assert.match(fullContext, /sidet-action 块必须是回复的最后内容/);
+  assert.match(fullContext, /不要编造 URL 或数据/);
+  assert.match(fullContext, /输出完结束围栏即结束回复/);
   assert.match(fullContext, /不要创建空模板、占位笔记或“待更新”笔记/);
   assert.match(fullContext, /默认路径：草稿 -> Sidet\/Drafts；网页剪藏 -> Sidet\/Web Clippings/);
-  assert.match(fullContext, /路径不在 Sidet\/Web Clippings 下时.*不要写 YAML frontmatter/);
-  assert.match(fullContext, /正文不带 YAML frontmatter/);
+  assert.match(fullContext, /\.md`：Markdown 正文，不要写 YAML frontmatter/);
+  assert.match(fullContext, /卡片会展示完整预览并等待用户确认，这是唯一的确认步骤/);
+  // 协议里没有 sources 字段，旧提示词却让模型“省略 sources”；这类无效指令不能回流。
+  assert.ok(
+    !/sources\s*[:：]/.test(fullContext),
+    "action header has no sources field; prompt must not invent one"
+  );
   assert.match(fullContext, /动作主题必须对应用户当前要求/);
   assert.match(fullContext, /外部网页用 \[标题\]\(URL\)/);
   assert.match(fullContext, /也不要建议创建空白笔记或模板/);
   assert.match(fullContext, /视为明确的写入要求/);
   assert.match(fullContext, /不要重复同一 targetPath 和内容/);
+  // 新建不必反查；append / replace 只给笔记名时才需要先找准确路径。
+  // 旧文案“你没有列目录能力，不要反查”会让模型拿标题猜路径，确认时才失败。
+  assert.match(fullContext, /append \/ replace 需要准确路径/);
+  assert.match(fullContext, /有检索工具就查/);
+  assert.ok(
+    !/没有列目录能力/.test(fullContext),
+    "prompt must not claim the model cannot look up a note path"
+  );
 
   const summaryContext = module.buildSidetFileToolSummaryContext();
   assert.match(summaryContext, /直接输出一条 sidet-action/);
   assert.match(summaryContext, /唯一的确认步骤/);
   assert.match(summaryContext, /sidet-action 放在回复最后/);
   assert.match(summaryContext, /不要创建空模板、占位笔记或“待更新”笔记/);
+  assert.ok(
+    !/sources\s*[:：]/.test(summaryContext),
+    "compact prompt must not invent a sources field either"
+  );
   // 摘要版也必须有格式骨架，否则模型会自己发明 action / path / content 字段。
   assert.ok(summaryContext.includes("```sidet-action"));
   assert.match(summaryContext, /tool \/ targetPath \/ title \/ reason/);
   assert.match(summaryContext, /create_note \/ append_note \/ replace_note/);
+  assert.match(summaryContext, /append \/ replace 需要准确路径/);
   assert.match(summaryContext, /不要用 YAML \/ JSON/);
+  // 摘要版是「生成思维导图 / 白板」这类请求唯一注入的提示词（full 版靠笔记类关键词触发），
+  // 这里不声明格式，canvas 就只能靠模型猜后缀。
+  assert.match(summaryContext, /正文格式由 targetPath 后缀决定/);
+  assert.match(summaryContext, /\.canvas.*JSON Canvas/);
+  assert.match(summaryContext, /思维导图 \/ 白板 \/ 关系图用 `\.canvas`/);
+}
+
+/** 两版提示词对格式的声明必须方向一致，不能一版让写 Markdown、另一版让写 JSON。 */
+function assertPromptFormatParity(module) {
+  const fullContext = module.buildSidetFileToolContext();
+  const summaryContext = module.buildSidetFileToolSummaryContext();
+
+  for (const [label, context] of [["full", fullContext], ["compact", summaryContext]]) {
+    assert.match(context, /\.canvas/, `${label} 版必须声明 .canvas 后缀`);
+    assert.match(context, /create_note \/ replace_note/, `${label} 版必须说明 canvas 只能创建 / 覆盖`);
+  }
+  assert.match(fullContext, /不能 append_note/);
+  assert.match(fullContext, /nodes.*edges/);
 }
 
 function assertWebSearchPrompts(module) {
   const decisionContext = module.buildSidetResearchDecisionContext();
-  assert.ok(decisionContext.includes("```sidet-action"));
+  // 真不变量是「联网阶段必须放行 sidet-action」，不是把格式正文抄进每个阶段；
+  // 格式由文件动作协议唯一负责，这里只要提到 sidet-action 且没被搜索协议禁令带走。
+  assert.match(decisionContext, /sidet-action/);
+  assert.ok(
+    !/不要输出 sidet-action|禁止.*sidet-action/.test(decisionContext),
+    "web research must not ban sidet-action along with the search protocol blocks"
+  );
   assert.match(decisionContext, /question 只写自然语言研究问题/);
 
   const queryContext = module.buildSidetResearchQueryContext("测试问题", new Date("2026-11-27T00:00:00+08:00"), 4);
@@ -94,11 +136,12 @@ function assertWebSearchPrompts(module) {
     hasEvidence: true,
     exhausted: false
   });
-  assert.ok(finalAnswerContext.includes("```sidet-action"));
+  assert.match(finalAnswerContext, /sidet-action/);
   assert.match(finalAnswerContext, /不要先问是否确认/);
+  assert.match(finalAnswerContext, /不要输出 sidet-research/);
 
   const repairContext = module.buildSidetResearchFinalAnswerRepairContext();
-  assert.ok(repairContext.includes("```sidet-action"));
+  assert.match(repairContext, /sidet-action/);
 }
 
 function assertPromptMode(module) {
@@ -122,6 +165,24 @@ function assertPromptMode(module) {
     "compact",
     "reading a note must not be treated as a write request"
   );
+  // 弱对象只配明确落盘动作：普通问答 / 代码续写 / 文档状态询问都不该注入完整协议。
+  for (const text of [
+    "又写错了",
+    "继续写这个函数",
+    "这个文档更新了吗",
+    "写个 md 示例",
+    "生成一段 markdown",
+    "写一个 markdown 表格示例"
+  ]) {
+    assert.equal(
+      module.resolveSidetFileToolPromptMode({ text }),
+      "compact",
+      `${text} must stay on the compact prompt`
+    );
+  }
+  // 明确落盘动作 + 弱对象仍然是写入请求。
+  assert.equal(module.resolveSidetFileToolPromptMode({ text: "把日报存成 md" }), "full");
+  assert.equal(module.resolveSidetFileToolPromptMode({ text: "新建一个 canvas 白板" }), "full");
 }
 
 function assertNestedCodeFenceAction(module) {
@@ -340,6 +401,27 @@ function assertDraftGenerationPrompts(module) {
   assert.ok(draftBundle.footer?.some((line) => line.includes("建议保存位置")));
 }
 
+function assertBuiltInSkillTriggers(module) {
+  const ids = (text) =>
+    module.findRelevantBuiltInSkills(text, [], 3).map((card) => card.id);
+
+  // 普通问答不再把整张 Skill 卡带进上下文。
+  for (const text of [
+    "解释一下这条规则",
+    "描述一下这个现象",
+    "这个表格怎么筛选",
+    "帮我把这段内容整理成一篇笔记"
+  ]) {
+    assert.deepEqual(ids(text), [], `${text} must not trigger a built-in skill card`);
+  }
+
+  // Obsidian 专属语法与 Canvas 仍要命中。
+  assert.deepEqual(ids("双链怎么写"), ["obsidian-markdown"]);
+  assert.deepEqual(ids("给我一张思维导图"), ["json-canvas"]);
+  assert.ok(ids("怎么写一个 canvas").includes("json-canvas"));
+  assert.deepEqual(ids("Bases 的卡片视图怎么设计"), ["obsidian-bases"]);
+}
+
 async function main() {
   try {
     const draftModule = await loadBundledModule("src/agent/prompts/draft-generation-prompts.ts");
@@ -347,12 +429,15 @@ async function main() {
     const webSearchModule = await loadBundledModule("src/agent/prompts/web-search-prompts.ts");
     const actionProtocolModule = await loadBundledModule("src/agent/actions/agent-tool-protocol.ts");
     const baseContextModule = await loadBundledModule("src/agent/prompts/base-request-context.ts");
+    const skillModule = await loadBundledModule("src/agent/skills/builtin-skills.ts");
     assertDraftGenerationPrompts(draftModule);
     assertToolActionPrompts(toolActionModule);
+    assertPromptFormatParity(toolActionModule);
     assertWebSearchPrompts(webSearchModule);
     assertNestedCodeFenceAction(actionProtocolModule);
     assertSidetActionTailTrim(actionProtocolModule);
     assertPromptMode(baseContextModule);
+    assertBuiltInSkillTriggers(skillModule);
     console.log("sidet agent prompts logic test passed");
   } finally {
     for (const tempDir of tempDirs) {

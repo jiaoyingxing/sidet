@@ -57,6 +57,13 @@ export interface AgentToolLoopOptions {
   callModel: (messages: MessageRecord[], options: AgentToolModelCallOptions) => Promise<AgentToolModelReply>;
   executeTool: (invocation: AgentToolInvocation) => Promise<AgentToolExecutionResult>;
   onVisibleContent: (chunk: string) => void;
+  /**
+   * 正文末尾正压着一个还没写完的协议块（`sidet-action` 等）。
+   *
+   * 这段时间可见正文完全不增长，界面要靠它保留加载提示，否则用户看到的是
+   * 长时间静止后突然弹出卡片。
+   */
+  onContentHold?: (holding: boolean) => void;
   onReasoning: (chunk: string) => void;
   onToolStep: (step: AgentToolStep) => void;
   maxRounds?: number;
@@ -129,7 +136,9 @@ export async function runAgentToolLoop(options: AgentToolLoopOptions): Promise<A
   });
 
   const invokeModel = async (messages: MessageRecord[]): Promise<ModelInvocation> => {
-    const streamer = createDisplayableAnswerStreamer(emitVisible);
+    const streamer = createDisplayableAnswerStreamer(emitVisible, {
+      onHoldChange: (holding) => options.onContentHold?.(holding)
+    });
     try {
       const reply = await options.callModel(messages, {
         onReasoningChunk: (chunk) => {
@@ -146,6 +155,8 @@ export async function runAgentToolLoop(options: AgentToolLoopOptions): Promise<A
         callVisibleText: streamer.finish(reply.contentText)
       };
     } catch (error) {
+      // 中止时不会走到 finish：留着提示会让"已停止"的消息继续显示加载态。
+      options.onContentHold?.(false);
       if (isAbortError(error)) {
         return { aborted: true };
       }

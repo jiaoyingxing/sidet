@@ -106,8 +106,27 @@ class FakeElement {
 
   createEl(tagName, options = {}) {
     const child = new FakeElement(tagName, options);
+    child.parentElement = this;
+    child.dataset = Object.create(null);
     this.children.push(child);
     return child;
+  }
+
+  querySelectorAll(selector) {
+    // 只支持测试用到的「类名（可带 :not）」写法；不模拟宿主选择器引擎。
+    const match = /^\.([\w-]+)(?::not\(\.([\w-]+)\))?$/.exec(selector.trim());
+    if (!match) {
+      return [];
+    }
+    const [, className, excludedClassName] = match;
+    const result = this.findByClass(className);
+    return result.filter(
+      (element) => !excludedClassName || !element.classList.contains(excludedClassName)
+    );
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
   }
 
   setAttr(name, value) {
@@ -164,112 +183,159 @@ class FakeElement {
   }
 }
 
-function assertHomeRendersReusableCapabilitiesAndLabeledLaunchers(module) {
+function assertHomeRendersMiniCommandsAndLabeledLaunchers(module) {
   const root = new FakeElement();
-  let selectedCapability = null;
   let executedCommand = null;
+  let pickerOpened = false;
   const controller = {
     getHomePinnedCommandInfos: () => [
       {
         commandId: "sidet:bookmark",
         label: "书签",
+        defaultLabel: "打开书签",
+        labelOverride: "",
+        commandName: "打开书签",
+        sourceLabel: "Sidet",
+        icon: "bookmark",
+        available: true
+      },
+      {
+        commandId: "bases:new-file",
+        label: "新建数据库",
+        defaultLabel: "新建数据库",
+        labelOverride: "",
+        commandName: "数据库: 新建数据库",
+        sourceLabel: "数据库",
+        icon: "layout-list",
+        available: true
+      }
+    ],
+    isHomePinnedCommandsFull: () => false,
+    getApp: () => ({}),
+    addHomePinnedCommand: async () => {
+      pickerOpened = true;
+    },
+    updateHomePinnedCommand: async () => undefined,
+    removeHomePinnedCommand: async () => undefined,
+    reorderHomePinnedCommands: async () => undefined,
+    executeHomePinnedCommand: async (commandId) => {
+      executedCommand = commandId;
+    }
+  };
+
+  const result = module.renderChatHome(root, controller);
+
+  assert.ok(result.composerSlotEl.classList.contains("sidet-home-composer-slot"));
+  assert.ok(result.moveRuntime, "home must hand the move runtime to the view for disposal");
+
+  // 主页不再有常驻能力 chip：网页剪藏 / 联网搜索已退场。
+  assert.equal(root.findByClass("sidet-home-capability-row").length, 0);
+  assert.equal(root.findByClass("sidet-home-capability-chip").length, 0);
+  assert.doesNotMatch(root.allText(), /网页剪藏/);
+  assert.doesNotMatch(root.allText(), /联网搜索/);
+
+  // 输入态迷你命令行与大图标同源，条目一一对应。
+  const miniRowEl = result.miniCommandRowEl;
+  assert.ok(miniRowEl, "home must render the mobile mini command row");
+  assert.ok(miniRowEl.classList.contains("sidet-home-mini-command-row"));
+  const miniChips = root.findByClass("sidet-home-mini-command");
+  assert.equal(miniChips.length, 2, "mini command row must mirror the pinned commands");
+  assert.deepEqual(
+    miniChips.map((chip) => chip.attributes.get("data-sidet-home-mini-command")),
+    ["sidet:bookmark", "bases:new-file"]
+  );
+  assert.equal(
+    miniChips[0].attributes.get("aria-label"),
+    "书签",
+    "the mini command must announce its label"
+  );
+  miniChips[0].dispatch("click");
+  assert.equal(executedCommand, "sidet:bookmark", "tapping a mini command must execute it");
+
+  const commandLabels = root.findByClass("sidet-home-command-label");
+  assert.deepEqual(
+    commandLabels.map((element) => element.textContent),
+    ["书签", "新建数据库", "添加"],
+    "the pinned commands keep their own labels and the grid ends with one fixed add slot"
+  );
+  assert.doesNotMatch(root.allText(), /快捷程序/);
+  assert.doesNotMatch(
+    root.allText(),
+    /在 Sidet 设置里添加主页命令/,
+    "home must not point users at the retired settings page"
+  );
+
+  const addItem = root.findByClass("sidet-home-command-add");
+  assert.equal(addItem.length, 1, "the add slot must be a single fixed item");
+  assert.equal(
+    addItem[0].attributes.get("data-command-id") ?? null,
+    null,
+    "the add slot must not carry a command id, so reordering cannot swallow it"
+  );
+  const commandItems = root.findByClass("sidet-home-command-item");
+  assert.equal(
+    commandItems[commandItems.length - 1],
+    addItem[0],
+    "the add slot must stay at the end of the grid"
+  );
+
+  const commandButtons = root.findByClass("sidet-home-command");
+  assert.equal(commandButtons.length, 3, "two command icons plus the add slot");
+  commandButtons[0].dispatch("click");
+  assert.equal(executedCommand, "sidet:bookmark");
+
+  const addButton = root.findByClass("sidet-home-command-add-button");
+  assert.equal(addButton.length, 1);
+  assert.equal(addButton[0].attributes.get("aria-label"), "添加主页图标");
+  assert.equal(addButton[0].disabled, false, "an unfilled grid must keep the add slot clickable");
+  const executedBeforeAdd = executedCommand;
+  addButton[0].dispatch("click");
+  assert.equal(
+    executedCommand,
+    executedBeforeAdd,
+    "the add slot must open the picker instead of running a command"
+  );
+}
+
+function assertHomeAddSlotFollowsLimit(module) {
+  const root = new FakeElement();
+  const controller = {
+    getHomePinnedCommandInfos: () => [
+      {
+        commandId: "sidet:bookmark",
+        label: "书签",
+        defaultLabel: "书签",
+        labelOverride: "",
         commandName: "打开书签",
         sourceLabel: "Sidet",
         icon: "bookmark",
         available: true
       }
     ],
-    executeHomePinnedCommand: async (commandId) => {
-      executedCommand = commandId;
-    }
+    isHomePinnedCommandsFull: () => true,
+    getApp: () => ({}),
+    addHomePinnedCommand: async () => undefined,
+    updateHomePinnedCommand: async () => undefined,
+    removeHomePinnedCommand: async () => undefined,
+    reorderHomePinnedCommands: async () => undefined,
+    executeHomePinnedCommand: async () => undefined
   };
 
-  const result = module.renderChatHome(root, controller, {
-    capabilities: [
-      {
-        id: "web-clipping",
-        label: "网页剪藏",
-        icon: "clipboard",
-        selected: false,
-        onSelect: () => {
-          selectedCapability = "web-clipping";
-        }
-      },
-      {
-        id: "web-search",
-        label: "联网搜索",
-        icon: "globe",
-        selected: true,
-        onSelect: () => {
-          selectedCapability = "web-search";
-        }
-      }
-    ]
-  });
+  module.renderChatHome(root, controller);
 
-  assert.ok(result.composerSlotEl.classList.contains("sidet-home-composer-slot"));
+  const addItem = root.findByClass("sidet-home-command-add");
+  assert.equal(addItem.length, 1);
   assert.ok(
-    result.capabilityRowEl.classList.contains("sidet-home-capability-row")
+    addItem[0].classList.contains("is-full"),
+    "a full grid must mark the add slot as full instead of hiding it"
   );
-  assert.equal(result.capabilityEls.size, 2);
-  assert.equal(result.capabilityEls.get("web-clipping").hidden, false);
-  assert.equal(result.capabilityEls.get("web-search").hidden, false);
-  assert.equal(
-    result.capabilityEls.get("web-search").classList.contains("is-home-capability-selected"),
-    true,
-    "selected home capabilities need a persistent selected presentation class"
+  assert.deepEqual(
+    root.findByClass("sidet-home-command-add-label").map((element) => element.textContent),
+    ["已满"],
+    "the full add slot must say 已满 in place"
   );
-  assert.equal(result.capabilityEls.get("web-search").attributes.get("aria-pressed"), "true");
-  assert.equal(
-    result.capabilityEls.get("web-search").attributes.get("aria-label"),
-    "取消联网搜索",
-    "a selected home capability must announce the cancel action"
-  );
-  assert.equal(
-    result.capabilityEls.get("web-clipping").attributes.get("aria-label"),
-    "选择网页剪藏",
-    "an unselected home capability must announce the select action"
-  );
-  module.setChatHomeCapabilitySelected(
-    result.capabilityEls.get("web-clipping"),
-    true,
-    "网页剪藏"
-  );
-  assert.equal(
-    result.capabilityEls.get("web-clipping").attributes.get("aria-label"),
-    "取消网页剪藏",
-    "the home capability label must follow the live selected state"
-  );
-  module.setChatHomeCapabilitySelected(
-    result.capabilityEls.get("web-clipping"),
-    false,
-    "知识库"
-  );
-  assert.equal(
-    result.capabilityEls.get("web-clipping").attributes.get("aria-label"),
-    "选择知识库",
-    "the home capability label must return to the select action when cleared"
-  );
-  assert.ok(
-    result.capabilityEls.get("web-clipping").classList.contains("sidet-composer-attachment-chip"),
-    "home capabilities must reuse the composer chip surface"
-  );
-  assert.equal(
-    result.capabilityEls.get("web-clipping").findByClass("sidet-composer-attachment-remove").length,
-    0,
-    "home capability candidates must not render a remove control"
-  );
-
-  result.capabilityEls.get("web-clipping").dispatch("click");
-  assert.equal(selectedCapability, "web-clipping");
-
-  const commandLabels = root.findByClass("sidet-home-command-label");
-  assert.deepEqual(commandLabels.map((element) => element.textContent), ["书签"]);
-  assert.doesNotMatch(root.allText(), /快捷程序/);
-  const commandButtons = root.findByClass("sidet-home-command");
-  assert.equal(commandButtons.length, 1);
-  commandButtons[0].dispatch("click");
-  assert.equal(executedCommand, "sidet:bookmark");
+  const addButton = root.findByClass("sidet-home-command-add-button");
+  assert.equal(addButton[0].disabled, true, "the full add slot must not open the picker");
 }
 
 function assertSingleComposerHomeStateProtection() {
@@ -282,7 +348,7 @@ function assertSingleComposerHomeStateProtection() {
     "utf8"
   );
   const homeSettingsSource = readFileSync(
-    path.join(rootDir, "src", "settings", "setting-tab-home-section.ts"),
+    path.join(rootDir, "src", "settings", "setting-tab-url-launcher-section.ts"),
     "utf8"
   );
   const layerSource = readFileSync(
@@ -350,44 +416,25 @@ function assertSingleComposerHomeStateProtection() {
     /"is-home-composer-focused"/,
     "home presentation state must not enter the stable mobile focus layer"
   );
+  assert.doesNotMatch(
+    css,
+    /\.sidet-home-capability-(row|chip)/,
+    "the resident home capability chips are retired; nothing may reintroduce them"
+  );
   assert.match(
     css,
-    /\.sidet-home-capability-chip\.is-home-capability-selected[\s\S]*?background:/,
-    "selected home capabilities must remain visible with a stable selected surface"
-  );
-  const buildHomeCapabilitiesSource = chatViewSource.slice(
-    chatViewSource.indexOf("private buildHomeCapabilities()"),
-    chatViewSource.indexOf("private isHomeCapabilitySelected(")
-  );
-  assert.match(
-    buildHomeCapabilitiesSource,
-    /if \(this\.isHomeCapabilitySelected\("web-search"\)\) \{\s*this\.controller\.setWebSearchEnabled\(this\.leaf, false\);/,
-    "clicking a selected web-search chip must disable the mode"
-  );
-  assert.match(
-    buildHomeCapabilitiesSource,
-    /if \(this\.isHomeCapabilitySelected\("web-clipping"\)\) \{\s*this\.contextIntake\.clearDraftWebpageAttachments\(\);/,
-    "clicking a selected web-clipping chip must remove the attached webpages"
-  );
-  assert.match(
-    contextIntakeSource,
-    /clearDraftWebpageAttachments\(\): void \{[\s\S]{0,260}?attachment\.type !== "webpage"[\s\S]{0,260}?this\.draftAttachments = nextAttachments;/,
-    "clearing web-clipping must keep non-webpage attachments"
+    /\.sidet-home-mini-command-row \{[^}]*display:\s*none;/s,
+    "the mini command row must stay hidden by default and only appear in the mobile input state"
   );
   assert.match(
     chatHomeSource,
     /preserveFocus: true/,
-    "home capability chips must not steal focus from a focused composer"
+    "the mini command chips must not steal focus from a focused composer"
   );
   assert.match(
     attachmentRenderingSource,
     /if \(options\.preserveFocus\) \{[\s\S]{0,360}?chipEl\.addEventListener\("pointerdown", preserveFocusForPress\);[\s\S]{0,140}?chipEl\.addEventListener\("mousedown", preserveFocusForPress\);/,
     "preserveFocus must cancel the pointer press before the chip can take focus"
-  );
-  assert.match(
-    buildHomeCapabilitiesSource,
-    /private finishHomeCapabilityToggle[\s\S]{0,360}?activeElement === anchorEl[\s\S]{0,140}?anchorEl\.blur\(\);[\s\S]{0,140}?this\.focusActiveComposerTextarea\(\);/,
-    "a capability toggle must clear any focus left on the chip before returning focus to the composer"
   );
   assert.match(
     css,
@@ -398,11 +445,6 @@ function assertSingleComposerHomeStateProtection() {
     css,
     /@media \(hover: hover\) \{[\s\S]{0,160}?\.sidet-composer-attachment-chip\.is-clickable:hover \{/,
     "composer chip hover must be limited to hover-capable pointers"
-  );
-  assert.match(
-    css,
-    /@media \(hover: hover\) \{[\s\S]{0,120}?\.sidet-home-capability-chip:hover \{/,
-    "home capability chip hover must be limited to hover-capable pointers"
   );
   assert.doesNotMatch(
     css,
@@ -454,6 +496,17 @@ function assertSingleComposerHomeStateProtection() {
     /is-home-composer-focused/,
     "home focus must not introduce a parallel presentation or geometry state"
   );
+  // 2026-12-01 用户拍板：桌面一行 5 格（6 列在电脑上排得过挤），手机仍 4 列。
+  assert.match(
+    css,
+    /\.sidet-home-command-grid\s*\{[^}]*grid-template-columns:\s*repeat\(5,/s,
+    "the desktop home grid must stay at five columns"
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 700px\)[\s\S]*\.sidet-home-command-grid\s*\{[^}]*grid-template-columns:\s*repeat\(4,/s,
+    "the phone home grid must keep its four columns"
+  );
   assert.match(
     css,
     /\.sidet-home-title\s*\{[^}]*margin-right:\s*max\(16px,\s*env\(safe-area-inset-right\)\);[^}]*margin-left:\s*max\(16px,\s*env\(safe-area-inset-left\)\);/s,
@@ -461,18 +514,18 @@ function assertSingleComposerHomeStateProtection() {
   );
   assert.match(
     css,
-    /\.sidet-home-capability-row\s*\{[^}]*--sidet-home-inline-right[^}]*--sidet-home-inline-left[^}]*overflow-x:\s*auto;/s,
-    "the mobile capability row must use the independently measured native composer width"
+    /\.sidet-home-mini-command-row\s*\{[^}]*--sidet-home-inline-right[^}]*--sidet-home-inline-left[^}]*overflow-x:\s*auto;/s,
+    "the mobile mini command row must use the independently measured native composer width"
   );
   assert.doesNotMatch(
     css,
-    /\.sidet-home-capability-row\s*\{[^}]*justify-content:\s*space-between;/s,
-    "mobile capability chips must keep their compact continuous spacing"
+    /\.sidet-home-mini-command-row\s*\{[^}]*justify-content:\s*space-between;/s,
+    "mini command chips must keep their compact continuous spacing"
   );
   assert.match(
     css,
-    /\.sidet-home-capability-row\s*\{[^}]*--sidet-home-capability-edge-bleed:\s*2px;[^}]*padding-right:\s*var\(--sidet-home-capability-edge-bleed\);[^}]*padding-left:\s*var\(--sidet-home-capability-edge-bleed\);/s,
-    "the mobile capability scroller must preserve unclipped breathing room around the aligned chip edges"
+    /\.sidet-home-mini-command-row\s*\{[^}]*--sidet-home-mini-edge-bleed:\s*2px;[^}]*padding-right:\s*var\(--sidet-home-mini-edge-bleed\);[^}]*padding-left:\s*var\(--sidet-home-mini-edge-bleed\);/s,
+    "the mini command scroller must preserve unclipped breathing room around the aligned chip edges"
   );
   assert.match(
     css,
@@ -501,13 +554,13 @@ function assertSingleComposerHomeStateProtection() {
   );
   assert.match(
     chatViewSource,
-    /enterMobileHomeInputState[\s\S]*insertBefore\(capabilityRowEl,\s*composerWrapEl\.firstChild\)/,
-    "mobile input state must move the existing capability row into the stable composer wrapper"
+    /enterMobileHomeInputState[\s\S]*insertBefore\(miniCommandRowEl,\s*composerWrapEl\.firstChild\)/,
+    "mobile input state must move the existing mini command row into the stable composer wrapper"
   );
   assert.match(
     chatViewSource,
     /onComposerLayerChange:\s*\(active\)\s*=>\s*\{\s*if\s*\(active\)\s*\{[\s\S]{0,320}?this\.enterMobileHomeInputState\(\);\s*\}\s*else\s*\{\s*this\.exitMobileHomeInputState\(\);\s*\}[\s\S]{0,180}?recordMobileHomeInputLifecycle/,
-    "the stable body layer must own home capability reparenting before native focus"
+    "the stable body layer must own mini command reparenting before native focus"
   );
   const composerFocusHandlerSource = chatViewSource.slice(
     chatViewSource.indexOf("const onComposerFocusChange = () =>"),
@@ -737,6 +790,77 @@ function assertSingleComposerHomeStateProtection() {
     /trash-2|openRemoveUrlLauncherConfirm/,
     "built-in URL rows must not expose a delete action"
   );
+
+  // 2026-12-01：设置页「主页」页退场，主页自己接管增删改与排序。
+  const settingsTabSource = readFileSync(
+    path.join(rootDir, "src", "settings", "setting-tab.ts"),
+    "utf8"
+  );
+  assert.doesNotMatch(
+    settingsTabSource,
+    /SETTINGS_ROOT_PAGE\.home|主页快捷方式|configureHomePinnedRow/,
+    "the settings home page must stay retired; pinned commands belong to the home view"
+  );
+  assert.match(
+    settingsTabSource,
+    /name:\s*SETTINGS_ROOT_PAGE\.url/,
+    "URL launcher settings must survive the home page retirement"
+  );
+  const rootIconsSource = readFileSync(
+    path.join(rootDir, "src", "settings", "settings-root-icons.ts"),
+    "utf8"
+  );
+  assert.doesNotMatch(
+    rootIconsSource,
+    /home:\s*"主页"/,
+    "the root icon map must not decorate a page that no longer exists"
+  );
+  assert.doesNotMatch(
+    chatHomeSource,
+    /在 Sidet 设置里添加主页命令/,
+    "home must not send users back to a retired settings page"
+  );
+  assert.match(
+    chatHomeSource,
+    /sidet-home-command-add/,
+    "home must keep the fixed add slot at the end of the grid"
+  );
+  assert.match(
+    chatHomeSource,
+    /openHomeCommandMenu/,
+    "home icons must keep the shared edit menu entry"
+  );
+  assert.match(
+    chatHomeSource,
+    /HOME_COMMAND_LONG_PRESS_MS[\s\S]*onLongPress/,
+    "mobile must reach the same menu by long press"
+  );
+
+  // 移动模式：变淡 + 落点空槽，退出时落一次顺序。
+  const moveRuntimeSource = readFileSync(
+    path.join(rootDir, "src", "workspace", "home-command-move-runtime.ts"),
+    "utf8"
+  );
+  assert.match(
+    moveRuntimeSource,
+    /class HomeCommandMoveRuntime/,
+    "the home move mode must live in its own runtime"
+  );
+  assert.match(
+    css,
+    /\.sidet-home-command-grid\.is-home-move-mode/,
+    "move mode must dim the grid"
+  );
+  assert.match(
+    css,
+    /\.sidet-home-command-placeholder\s*\{[^}]*dashed/,
+    "move mode must show a dashed drop slot"
+  );
+  assert.doesNotMatch(
+    chatViewSource,
+    /homeCapabilityRowEl/,
+    "the retired capability row must not come back"
+  );
 }
 
 function assertCompactHomeCommandLabels(module) {
@@ -744,6 +868,26 @@ function assertCompactHomeCommandLabels(module) {
   assert.equal(module.normalizeHomeCommandSourceLabel("核心插件: 白板"), "白板");
   assert.equal(module.normalizeHomeCommandSourceLabel(" Obsidian "), "Obsidian");
   assert.equal(module.normalizeHomeCommandSourceLabel("插件管理"), "插件管理");
+
+  // 主页图标显示短名：清掉与来源标签重复的模块名前缀，保留纯动作名。
+  assert.equal(
+    module.normalizeHomeCommandDisplayName("快速切换: 打开快速切换", "快速切换"),
+    "打开快速切换"
+  );
+  assert.equal(
+    module.normalizeHomeCommandDisplayName("EasySync: 立即同步", "EasySync"),
+    "立即同步"
+  );
+  assert.equal(
+    module.normalizeHomeCommandDisplayName("新建笔记", "文件列表"),
+    "新建笔记",
+    "a command name without the source prefix must stay untouched"
+  );
+  assert.equal(
+    module.normalizeHomeCommandDisplayName("书签: 书签", ""),
+    "书签: 书签",
+    "empty source label must not strip anything"
+  );
 }
 
 function assertMobileHomeRestGeometryProtection(module) {
@@ -819,7 +963,8 @@ async function main() {
     const homePinnedCommandModule = await loadHomePinnedCommandModule();
     const mobileHomeRestGeometryModule =
       await loadMobileHomeRestGeometryModule();
-    assertHomeRendersReusableCapabilitiesAndLabeledLaunchers(module);
+    assertHomeRendersMiniCommandsAndLabeledLaunchers(module);
+    assertHomeAddSlotFollowsLimit(module);
     assertSingleComposerHomeStateProtection();
     assertCompactHomeCommandLabels(homePinnedCommandModule);
     assertMobileHomeRestGeometryProtection(mobileHomeRestGeometryModule);

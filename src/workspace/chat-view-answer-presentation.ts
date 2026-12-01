@@ -146,22 +146,74 @@ export function getSourceSummary(sources: readonly MessageSource[]): {
   total: number;
   fullCount: number;
   summaryCount: number;
+  noteSummaryCount: number;
+  webSummaryCount: number;
   label: string;
 } {
   const total = sources.length;
   const fullCount = sources.filter((source) => source.readDepth === "full").length;
   const summaryCount = total - fullCount;
+  const noteSummaryCount = sources
+    .filter((source) => source.kind === "note" && source.readDepth !== "full").length;
+  const webSummaryCount = summaryCount - noteSummaryCount;
   let label = "";
   if (total > 0) {
+    // 网页摘要叫「摘要」，笔记命中叫「命中」；两类混出时合并表述。
+    const summaryWord = noteSummaryCount > 0
+      ? (webSummaryCount > 0 ? "摘要与命中" : "命中")
+      : "摘要";
     if (fullCount > 0 && summaryCount > 0) {
-      label = `${fullCount} 篇已读全文 · ${summaryCount} 条摘要`;
+      label = `${fullCount} 篇已读全文 · ${summaryCount} 条${summaryWord}`;
     } else if (fullCount > 0) {
       label = `${fullCount} 篇已读全文`;
     } else {
-      label = `${summaryCount} 条摘要 · 未逐页核对`;
+      const caveat = noteSummaryCount > 0
+        ? (webSummaryCount > 0 ? "未核对全文" : "未读全文")
+        : "未逐页核对";
+      label = `${summaryCount} 条${summaryWord} · ${caveat}`;
     }
   }
-  return { total, fullCount, summaryCount, label };
+  return { total, fullCount, summaryCount, noteSummaryCount, webSummaryCount, label };
+}
+
+export interface MessageSourceEntry {
+  isNote: boolean;
+  /** 转义后的展示标题：笔记名或网页标题。 */
+  title: string;
+  /** 列表正文段：网页为 Markdown 链接，笔记为纯文本标题（可点击打开）。 */
+  link: string;
+  /** 网页站点或笔记所在目录；库根笔记为空串。 */
+  host: string;
+}
+
+/**
+ * 来源条目的统一描述：footer、复制与导出共用同一份措辞，
+ * 笔记来源只显示笔记名与目录，网页来源保持「标题 — 站点」。
+ */
+export function describeMessageSource(source: MessageSource): MessageSourceEntry {
+  const isNote = source.kind === "note";
+  const title = (source.title || (isNote ? source.path : source.url) || "来源")
+    .replace(/\[/g, "［")
+    .replace(/\]/g, "］");
+  const link = source.url ? `[${title}](${source.url})` : title;
+  const host = isNote ? describeNoteDirectory(source.path) : (source.host ?? "");
+  return { isNote, title, link, host };
+}
+
+function describeNoteDirectory(path?: string): string {
+  if (!path) {
+    return "";
+  }
+  const cut = path.lastIndexOf("/");
+  return cut > 0 ? path.slice(0, cut) : "";
+}
+
+/** 复制与导出里的来源深度后缀；笔记命中没有读全文时标「仅命中」。 */
+export function describeSourceReadDepth(source: MessageSource): string {
+  if (source.readDepth === "full") {
+    return "（已读全文）";
+  }
+  return source.kind === "note" ? "（仅命中）" : "（仅摘要）";
 }
 
 /** 把正文里的 [n] 拆成可渲染的片段；未知编号仍按普通文字保留。 */

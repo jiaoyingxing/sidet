@@ -1,5 +1,6 @@
 import { App, Notice, normalizePath } from "obsidian";
 import { PLUGIN_NAME } from "../constants";
+import { describeMessageSource, describeSourceReadDepth } from "../workspace/chat-view-answer-presentation";
 import { ensureFolder, sanitizeFileName } from "../shared/paths";
 import { formatDateTime, formatFileTimestamp } from "../shared/time";
 import type { ConversationRecord, DialogPluginSettings, MessageAttachment, MessageRecord } from "../types";
@@ -74,13 +75,9 @@ function buildSourceReferenceText(message: MessageRecord): string {
   }
   const lines = ["**来源**", ""];
   message.sources.forEach((source, index) => {
-    const title = (source.title || source.url || "来源")
-      .replace(/\[/g, "［")
-      .replace(/\]/g, "］");
-    const link = source.url ? `[${title}](${source.url})` : title;
-    const host = source.host ? ` — ${source.host}` : "";
-    const depth = source.readDepth === "full" ? "（已读全文）" : "（仅摘要）";
-    lines.push(`${index + 1}. ${link}${host}${depth}`);
+    const entry = describeMessageSource(source);
+    const host = entry.host ? ` — ${entry.host}` : "";
+    lines.push(`${index + 1}. ${entry.link}${host}${describeSourceReadDepth(source)}`);
   });
   return lines.join("\n");
 }

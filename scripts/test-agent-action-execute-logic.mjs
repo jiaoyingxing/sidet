@@ -21,6 +21,7 @@ async function loadHarness() {
     stdin: {
       contents: [
         `export { AgentActionExecutor, AgentActionStaleTargetError, normalizeAgentActionTargetPath } from "./src/agent/actions/agent-action";`,
+        `export { detectAgentActionTargetFormat, checkAgentActionTarget } from "./src/agent/actions/agent-action-target";`,
         `export { TFile } from "obsidian";`
       ].join("\n"),
       resolveDir: rootDir,
@@ -200,6 +201,120 @@ function assertTargetPathGuard(Harness) {
   assert.equal(Harness.normalizeAgentActionTargetPath("   "), "", "空路径判无效");
 }
 
+/** 扩展名是唯一格式声明：canvas 必须原样保留，不能再被补成 .canvas.md。 */
+function assertExtensionDeclaration(Harness) {
+  assert.equal(
+    Harness.normalizeAgentActionTargetPath("Notes/思维导图.canvas"),
+    "Notes/思维导图.canvas",
+    "canvas 不得被补成 .canvas.md"
+  );
+  assert.equal(
+    Harness.normalizeAgentActionTargetPath("Notes/概念图.CANVAS"),
+    "Notes/概念图.CANVAS",
+    "大小写后缀原样保留"
+  );
+  assert.equal(
+    Harness.normalizeAgentActionTargetPath("Notes/3.5 倍增长"),
+    "Notes/3.5 倍增长.md",
+    "标题里的点号不算扩展名"
+  );
+  assert.equal(
+    Harness.normalizeAgentActionTargetPath("Notes/数据.json"),
+    "Notes/数据.json",
+    "不支持的显式后缀保留原名，交给格式闸拒绝"
+  );
+}
+
+function assertFormatGate(Harness) {
+  assert.equal(Harness.detectAgentActionTargetFormat("Notes/导图.canvas"), "canvas");
+  assert.equal(Harness.detectAgentActionTargetFormat("Notes/笔记.md"), "markdown");
+  assert.equal(Harness.detectAgentActionTargetFormat("Notes/数据.json"), null);
+
+  assert.equal(Harness.checkAgentActionTarget("Notes/导图.canvas", "create-note").ok, true);
+  assert.equal(Harness.checkAgentActionTarget("Notes/导图.canvas", "replace-note").ok, true);
+  const appended = Harness.checkAgentActionTarget("Notes/导图.canvas", "append-note");
+  assert.equal(appended.ok, false, "canvas 不能末尾追加");
+  assert.match(appended.message, /不能末尾追加/);
+
+  const unsupported = Harness.checkAgentActionTarget("Notes/数据.json", "create-note");
+  assert.equal(unsupported.ok, false);
+  assert.match(unsupported.message, /只能写 Markdown 笔记/);
+}
+
+async function assertCanvasCreateWritesJson(Harness) {
+  const canvas = JSON.stringify({
+    nodes: [{ id: "a1", type: "text", text: "中心主题", x: 0, y: 0, width: 240, height: 80 }],
+    edges: []
+  });
+  const { vault, contents } = createVault(Harness, new Map());
+  const executor = new Harness.AgentActionExecutor({ vault });
+
+  await executor.execute(createPreview({ kind: "create-note" }), {
+    targetPath: "Sidet/Drafts/导图.canvas",
+    content: canvas
+  });
+  assert.equal(contents.get("Sidet/Drafts/导图.canvas"), `${canvas}\n`, "canvas 原样落盘");
+}
+
+async function assertInvalidCanvasRejected(Harness) {
+  const { vault, contents } = createVault(Harness, new Map());
+
+  for (const [label, content] of [
+    ["不是 JSON", "# 标题\n正文"],
+    ["缺 nodes", JSON.stringify({ edges: [] })],
+    ["节点缺坐标", JSON.stringify({ nodes: [{ id: "a1", type: "text", text: "X" }], edges: [] })],
+    [
+      "连线指向不存在的节点",
+      JSON.stringify({
+        nodes: [{ id: "a1", type: "text", text: "X", x: 0, y: 0, width: 10, height: 10 }],
+        edges: [{ id: "e1", fromNode: "a1", toNode: "missing" }]
+      })
+    ]
+  ]) {
+    const executor = new Harness.AgentActionExecutor({ vault });
+    await assert.rejects(
+      () => executor.execute(createPreview({ kind: "create-note" }), {
+        targetPath: "Sidet/Drafts/坏画布.canvas",
+        content
+      }),
+      /JSON Canvas 内容不合法/,
+      label
+    );
+    assert.equal(contents.has("Sidet/Drafts/坏画布.canvas"), false, `${label}：不得落盘`);
+  }
+}
+
+async function assertUnsupportedExtensionRejected(Harness) {
+  const { vault, contents } = createVault(Harness, new Map());
+  const executor = new Harness.AgentActionExecutor({ vault });
+
+  await assert.rejects(
+    () => executor.execute(createPreview({ kind: "create-note" }), {
+      targetPath: "Sidet/Drafts/数据.json",
+      content: "{}"
+    }),
+    /只能写 Markdown 笔记/
+  );
+  assert.equal(contents.has("Sidet/Drafts/数据.json"), false);
+  assert.equal(contents.has("Sidet/Drafts/数据.json.md"), false, "不得静默补 .md");
+}
+
+async function assertCanvasAppendRejected(Harness) {
+  const canvas = JSON.stringify({ nodes: [], edges: [] });
+  const { vault, contents } = createVault(Harness, new Map([["Notes/导图.canvas", canvas]]));
+  const executor = new Harness.AgentActionExecutor({ vault });
+
+  await assert.rejects(
+    () => executor.execute(createPreview({ kind: "append-note" }), {
+      targetPath: "Notes/导图.canvas",
+      content: canvas,
+      expectedExistingContent: canvas
+    }),
+    /不能末尾追加/
+  );
+  assert.equal(contents.get("Notes/导图.canvas"), canvas, "拒绝追加时不得改动原文件");
+}
+
 const Harness = await loadHarness();
 
 try {
@@ -209,6 +324,12 @@ try {
   await assertAppendKeepsExistingText(Harness);
   await assertCreateRejectsExistingPath(Harness);
   assertTargetPathGuard(Harness);
+  assertExtensionDeclaration(Harness);
+  assertFormatGate(Harness);
+  await assertCanvasCreateWritesJson(Harness);
+  await assertInvalidCanvasRejected(Harness);
+  await assertUnsupportedExtensionRejected(Harness);
+  await assertCanvasAppendRejected(Harness);
   console.log("agent action execute logic test passed");
 } finally {
   for (const tempDir of tempDirs) {

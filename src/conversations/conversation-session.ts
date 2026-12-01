@@ -1,4 +1,5 @@
 import {
+  MAX_CONCURRENT_STREAMS_ON_DESKTOP,
   PROVIDER_CONTEXT_CHARS_PER_TOKEN,
   PROVIDER_IMAGE_CONTEXT_COST_CHARS,
   PROVIDER_RESPONSE_RESERVE_TOKENS
@@ -20,6 +21,7 @@ import {
   resolveModelContextWindowTokens,
   trimProviderMessagesForBudget
 } from "./conversation-context-budget";
+import { mergeNoteSources } from "./note-source-merge";
 import {
   buildContextSummaryInput,
   buildContextSummaryRequestMessages,
@@ -46,6 +48,15 @@ export interface LocalAssistantTaskRuntime {
   appendMetaPanelText: (panel: Pick<MessageMetaPanel, "kind" | "label" | "display" | "group" | "groupLabel">, chunk: string) => void;
   setMetaPanelSources: (panel: Pick<MessageMetaPanel, "kind" | "label" | "display" | "group" | "groupLabel">, sources: MessageMetaPanelSource[]) => void;
   setSources: (sources: MessageSource[]) => void;
+  /** 并入本轮 vault 工具带出的笔记来源；与网页来源合流后写同一条消息。 */
+  addNoteSources: (sources: MessageSource[]) => void;
+  /**
+   * 正文末尾是否正压着一个还没写完的协议块。
+   *
+   * 压住期间可见正文不再增长，界面据此在消息末尾保留加载提示，避免用户把
+   * 这段静止当成卡住、随后又被突然弹出的写入卡打断。
+   */
+  setContentHold: (holding: boolean) => void;
   buildRequestMessages: (requestContext?: string | null) => MessageRecord[];
   completeModelReply: (
     messages: MessageRecord[],
@@ -94,56 +105,108 @@ interface ActiveStream {
   isReplacementCommitted: (() => boolean) | null;
 }
 
-interface ActiveLocalTask {
-  conversationId: string;
-  assistantMessageId: string;
-  abortController: AbortController;
-  forceStopped: boolean;
-  stopFallbackTimer: number | null;
-  settled: Promise<void>;
-  resolveSettled: () => void;
-  replaceSnapshot: ConversationSnapshot | null;
-  isReplacementCommitted: (() => boolean) | null;
-}
+/** 本地任务与直连流共用同一组运行槽位字段，只是产出方式不同。 */
+type ActiveLocalTask = ActiveStream;
 
 export class ConversationSession {
-  private activeStream: ActiveStream | null = null;
-  private activeLocalTask: ActiveLocalTask | null = null;
+  /**
+   * 正在生成的对话 → 当前任务。
+   *
+   * 同一对话只允许一条任务：再次发送走 `assertCanStart` 被拒，不会顶掉正在
+   * 生成的那条。不同对话各占一条，互不打断；同时条数由 `MAX_CONCURRENT_STREAMS_*`
+   * 约束（手机 2、桌面 4），超限的发送直接被拒而不是排队。
+   */
+  private readonly activeStreams = new Map<string, ActiveStream>();
+  private readonly activeLocalTasks = new Map<string, ActiveLocalTask>();
 
   constructor(
     private readonly store: ConversationStore,
     private readonly provider: ProviderAdapter,
-    private readonly getApiKey: (modelConfigId: string) => string | null
+    private readonly getApiKey: (modelConfigId: string) => string | null,
+    private readonly getMaxConcurrentStreams: () => number = () => MAX_CONCURRENT_STREAMS_ON_DESKTOP
   ) {}
 
   isStreaming(): boolean {
-    return this.activeStream !== null || this.activeLocalTask !== null;
+    return this.activeStreams.size > 0 || this.activeLocalTasks.size > 0;
   }
 
-  getActiveConversationId(): string | null {
-    return this.activeStream?.conversationId ?? this.activeLocalTask?.conversationId ?? null;
+  isConversationStreaming(conversationId: string): boolean {
+    return this.activeStreams.has(conversationId) || this.activeLocalTasks.has(conversationId);
   }
 
-  stop(): void {
-    const stream = this.activeStream;
-    if (stream) {
-      stream.abortController.abort();
-      if (stream.stopFallbackTimer !== null) {
+  getActiveConversationIds(): string[] {
+    return Array.from(new Set([...this.activeStreams.keys(), ...this.activeLocalTasks.keys()]));
+  }
+
+  /**
+   * 不传对话 id 时停掉全部任务（插件卸载、全局停止用）；传了就只停那一条，
+   * 别的对话继续出字。
+   */
+  stop(conversationId?: string): void {
+    if (conversationId) {
+      this.stopStreamFor(conversationId);
+      this.stopLocalTaskFor(conversationId);
+      return;
+    }
+
+    for (const stream of this.activeStreams.values()) {
+      this.stopStream(stream);
+    }
+    for (const localTask of this.activeLocalTasks.values()) {
+      this.stopLocalTask(localTask);
+    }
+  }
+
+  async stopAndWait(conversationId?: string): Promise<void> {
+    if (conversationId) {
+      const stream = this.activeStreams.get(conversationId);
+      const localTask = this.activeLocalTasks.get(conversationId);
+      if (!stream && !localTask) {
         return;
       }
-
-      stream.stopFallbackTimer = window.setTimeout(() => {
-        stream.stopFallbackTimer = null;
-        void this.forceStopStream(stream);
-      }, 1200);
+      this.stop(conversationId);
+      await Promise.all([stream?.settled ?? Promise.resolve(), localTask?.settled ?? Promise.resolve()]);
       return;
     }
 
-    const localTask = this.activeLocalTask;
-    if (!localTask) {
+    if (!this.isStreaming()) {
+      return;
+    }
+    const pending = [
+      ...Array.from(this.activeStreams.values(), (stream) => stream.settled),
+      ...Array.from(this.activeLocalTasks.values(), (task) => task.settled)
+    ];
+    this.stop();
+    await Promise.all(pending);
+  }
+
+  private stopStreamFor(conversationId: string): void {
+    const stream = this.activeStreams.get(conversationId);
+    if (stream) {
+      this.stopStream(stream);
+    }
+  }
+
+  private stopLocalTaskFor(conversationId: string): void {
+    const localTask = this.activeLocalTasks.get(conversationId);
+    if (localTask) {
+      this.stopLocalTask(localTask);
+    }
+  }
+
+  private stopStream(stream: ActiveStream): void {
+    stream.abortController.abort();
+    if (stream.stopFallbackTimer !== null) {
       return;
     }
 
+    stream.stopFallbackTimer = window.setTimeout(() => {
+      stream.stopFallbackTimer = null;
+      void this.forceStopStream(stream);
+    }, 1200);
+  }
+
+  private stopLocalTask(localTask: ActiveLocalTask): void {
     localTask.abortController.abort();
     if (localTask.stopFallbackTimer !== null) {
       return;
@@ -155,18 +218,23 @@ export class ConversationSession {
     }, 1200);
   }
 
-  async stopAndWait(): Promise<void> {
-    const stream = this.activeStream;
-    const localTask = this.activeLocalTask;
-    if (!stream && !localTask) {
-      return;
+  /**
+   * 新的生成任务能不能开。
+   *
+   * 同一条对话不允许并行（历史、占位消息和替换提交都按"对话末尾只有一条
+   * 正在生成的 assistant"写的）；总条数受平台上限约束。
+   */
+  private assertCanStart(conversationId: string): void {
+    if (this.isConversationStreaming(conversationId)) {
+      throw new Error("这条对话正在生成回复，请等它结束或先停止。");
     }
+    if (this.activeStreams.size + this.activeLocalTasks.size >= this.getMaxConcurrentStreams()) {
+      throw new Error(this.buildConcurrencyLimitMessage());
+    }
+  }
 
-    this.stop();
-    await Promise.all([
-      stream?.settled ?? Promise.resolve(),
-      localTask?.settled ?? Promise.resolve()
-    ]);
+  private buildConcurrencyLimitMessage(): string {
+    return `同时最多生成 ${this.getMaxConcurrentStreams()} 条回复，请等其中一条结束或先停止。`;
   }
 
   async send(
@@ -181,9 +249,7 @@ export class ConversationSession {
       return;
     }
 
-    if (this.hasActiveTask()) {
-      throw new Error("当前已有回复正在生成。");
-    }
+    this.assertCanStart(conversationId);
 
     if (!this.store.hasConversation(conversationId)) {
       throw new Error("当前对话不存在，无法发送。");
@@ -258,9 +324,7 @@ export class ConversationSession {
       return;
     }
 
-    if (this.hasActiveTask()) {
-      throw new Error("当前已有回复正在生成。");
-    }
+    this.assertCanStart(conversationId);
 
     if (!this.store.hasConversation(conversationId)) {
       throw new Error("当前对话不存在，无法发送。");
@@ -327,9 +391,13 @@ export class ConversationSession {
         isReplacementCommitted: () => replacementCommitted
       };
       localTask = activeLocalTask;
-      this.activeLocalTask = activeLocalTask;
+      this.activeLocalTasks.set(conversationId, activeLocalTask);
       const isCurrentLocalTask = (): boolean =>
-        this.activeLocalTask === activeLocalTask && !activeLocalTask.forceStopped;
+        this.activeLocalTasks.get(conversationId) === activeLocalTask && !activeLocalTask.forceStopped;
+
+      // 本轮回答的两类来源分开累积，读取时合流成一条消息的 sources。
+      let webSources: MessageSource[] = [];
+      let noteSources: MessageSource[] = [];
 
       const runtime: LocalAssistantTaskRuntime = {
         appendReasoning: (chunk) => {
@@ -349,6 +417,12 @@ export class ConversationSession {
             handleFirstAssistantResponse();
           }
           this.store.appendAssistantChunk(conversationId, assistantMessage.id, chunk);
+        },
+        setContentHold: (holding) => {
+          if (!isCurrentLocalTask()) {
+            return;
+          }
+          this.store.setAssistantContentHold(conversationId, assistantMessage.id, holding);
         },
         appendMetaPanelText: (panel, chunk) => {
           if (!chunk || !isCurrentLocalTask()) {
@@ -372,10 +446,25 @@ export class ConversationSession {
           if (!isCurrentLocalTask()) {
             return;
           }
-          if (sources.length > 0) {
+          // 网页来源整表覆盖；笔记来源单独累积，合流时网页在前，
+          // 保证正文里网页 [n] 的数组序号不因笔记条目移位。
+          webSources = sources;
+          const merged = [...webSources, ...noteSources];
+          if (merged.length > 0) {
             handleFirstAssistantResponse();
           }
-          this.store.setAssistantSources(conversationId, assistantMessage.id, sources);
+          this.store.setAssistantSources(conversationId, assistantMessage.id, merged);
+        },
+        addNoteSources: (sources) => {
+          if (!isCurrentLocalTask()) {
+            return;
+          }
+          noteSources = mergeNoteSources(noteSources, sources);
+          const merged = [...webSources, ...noteSources];
+          if (merged.length > 0) {
+            handleFirstAssistantResponse();
+          }
+          this.store.setAssistantSources(conversationId, assistantMessage.id, merged);
         },
         buildRequestMessages: (requestContext) => this.withRequestContext(
           providerMessages.map((message) => ({ ...message })),
@@ -448,20 +537,16 @@ export class ConversationSession {
     } finally {
       if (localTask) {
         this.clearLocalTaskStopFallbackTimer(localTask);
-        if (this.activeLocalTask === localTask) {
-          this.activeLocalTask = null;
+        if (this.activeLocalTasks.get(localTask.conversationId) === localTask) {
+          this.activeLocalTasks.delete(localTask.conversationId);
         }
         localTask.resolveSettled();
       }
     }
   }
 
-  private hasActiveTask(): boolean {
-    return this.activeStream !== null || this.activeLocalTask !== null;
-  }
-
   private isCurrentStream(stream: ActiveStream): boolean {
-    return this.activeStream === stream && !stream.forceStopped;
+    return this.activeStreams.get(stream.conversationId) === stream && !stream.forceStopped;
   }
 
   private selectProviderMessagesWithinBudget(
@@ -743,7 +828,7 @@ export class ConversationSession {
     stream.settled = new Promise<void>((resolve) => {
       stream.resolveSettled = resolve;
     });
-    this.activeStream = stream;
+    this.activeStreams.set(conversationId, stream);
 
     try {
       for await (const chunk of this.provider.streamReply({
@@ -804,8 +889,8 @@ export class ConversationSession {
       throw error;
     } finally {
       this.clearStopFallbackTimer(stream);
-      if (this.activeStream === stream) {
-        this.activeStream = null;
+      if (this.activeStreams.get(stream.conversationId) === stream) {
+        this.activeStreams.delete(stream.conversationId);
       }
       stream.resolveSettled();
     }
@@ -845,7 +930,7 @@ export class ConversationSession {
   }
 
   private async forceStopLocalTask(task: ActiveLocalTask): Promise<void> {
-    if (this.activeLocalTask !== task) {
+    if (this.activeLocalTasks.get(task.conversationId) !== task) {
       return;
     }
 
@@ -860,15 +945,15 @@ export class ConversationSession {
         task.isReplacementCommitted ?? (() => false)
       );
     } finally {
-      if (this.activeLocalTask === task) {
-        this.activeLocalTask = null;
+      if (this.activeLocalTasks.get(task.conversationId) === task) {
+        this.activeLocalTasks.delete(task.conversationId);
       }
       task.resolveSettled();
     }
   }
 
   private async forceStopStream(stream: ActiveStream): Promise<void> {
-    if (this.activeStream !== stream) {
+    if (this.activeStreams.get(stream.conversationId) !== stream) {
       return;
     }
 
@@ -887,8 +972,8 @@ export class ConversationSession {
         await this.store.removeMessage(stream.conversationId, stream.assistantMessageId);
       }
     } finally {
-      if (this.activeStream === stream) {
-        this.activeStream = null;
+      if (this.activeStreams.get(stream.conversationId) === stream) {
+        this.activeStreams.delete(stream.conversationId);
       }
     }
   }

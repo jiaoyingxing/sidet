@@ -79,6 +79,16 @@ function assertHomeCommandBoundary(rules) {
     rules.migrateHomeLauncherCommandId("sidet:open-native-new-tab"),
     "workspace:new-tab"
   );
+  // 主页图标不再接受“新建标签页”：它现在只会回到同一个主页。
+  assert.equal(rules.isHomePinnedCommandId("workspace:new-tab"), false);
+  assert.equal(rules.isHomePinnedCommandId("app:new-tab"), false);
+  assert.equal(rules.isHomePinnedCommandId("file-explorer:new-file"), true);
+  assert.equal(rules.isHomePinnedCommandId("switcher:open"), true);
+  assert.equal(rules.isHomePinnedCommandId("bookmarks:open"), true);
+  assert.equal(
+    rules.migrateHomePinnedCommandId("workspace:new-tab"),
+    "file-explorer:new-file"
+  );
 }
 
 function assertSavedLauncherMigration(model) {
@@ -91,7 +101,8 @@ function assertSavedLauncherMigration(model) {
       { commandId: "bookmarks:open" }
     ]),
     [
-      { commandId: "workspace:new-tab", labelOverride: "空白页", iconOverride: "" },
+      // 旧「新建标签页」统一迁成「新建笔记」；同 ID 只在结果里留第一条。
+      { commandId: "file-explorer:new-file", labelOverride: "空白页", iconOverride: "" },
       { commandId: "sidet:open-sidet-conversation-list", labelOverride: "", iconOverride: "" },
       { commandId: "bookmarks:open", labelOverride: "", iconOverride: "" }
     ]
@@ -104,6 +115,7 @@ function assertSavedLauncherMigration(model) {
       { slot: 3, commandId: "sidet:new-sidet-conversation" }
     ]),
     [
+      // URL 启动不受主页图标迁移影响，仍保留「新建标签页」。
       { slot: 1, commandId: "workspace:new-tab" },
       { slot: 3, commandId: "sidet:new-sidet-conversation" }
     ]
