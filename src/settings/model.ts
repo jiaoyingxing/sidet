@@ -156,6 +156,10 @@ export function normalizeSettings(data: unknown): DialogPluginSettings {
     modelConfigs,
     defaultModelConfigId,
     webSearchMode: normalizeWebSearchMode(source.webSearchMode),
+    // 旧配置没有这个字段：按默认关迁移；手机端默认不自动聚焦、不弹键盘。
+    focusComposerOnNewTab: typeof source.focusComposerOnNewTab === "boolean"
+      ? source.focusComposerOnNewTab
+      : DEFAULT_SETTINGS.focusComposerOnNewTab,
     exportFolder: typeof source.exportFolder === "string" && source.exportFolder.trim().length > 0
       ? source.exportFolder.trim()
       : DEFAULT_SETTINGS.exportFolder,

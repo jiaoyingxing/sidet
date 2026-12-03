@@ -232,7 +232,8 @@ export class WorkspaceController {
       app,
       store,
       this.chatLeafRuntime,
-      () => this.getDefaultModelConfigId()
+      () => this.getDefaultModelConfigId(),
+      () => this.getSettings().focusComposerOnNewTab
     );
     this.draftIntake = new ChatDraftIntake({
       activeContext,

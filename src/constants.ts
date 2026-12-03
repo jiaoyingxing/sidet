@@ -249,6 +249,8 @@ export const DEFAULT_SETTINGS: DialogPluginSettings = {
   ],
   defaultModelConfigId: DEFAULT_MODEL_CONFIG_ID,
   webSearchMode: DEFAULT_WEB_SEARCH_MODE,
+  // 默认关闭：手机端新建标签通常只是回到主页快捷入口，不需要自动聚焦 / 弹键盘。
+  focusComposerOnNewTab: false,
   exportFolder: DEFAULT_EXPORT_FOLDER,
   homePinnedCommands: DEFAULT_HOME_PINNED_COMMANDS,
   urlLaunchers: []

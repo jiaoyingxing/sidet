@@ -154,6 +154,68 @@ async function assertOpenNewChatTabPreservesMode(module) {
   assert.equal(leaf.getViewState().state.webSearchEnabled, true, "new chat leaf should inherit the persistent web search state");
 }
 
+async function assertNewTabFocusFollowsSettingAndExplicitOverride(module) {
+  async function run({ setting, options, homepage = false }) {
+    const chatLeaves = homepage
+      ? [createLeaf({ type: "sidet-chat-view", container: {} })]
+      : [];
+    const harness = createHarness({ webSearchEnabled: false }, { chatLeaves });
+    let focusCalls = 0;
+    harness.runtime.focusComposer = () => {
+      focusCalls += 1;
+    };
+    if (homepage) {
+      chatLeaves[0].__chatLeafState = {
+        conversationId: null,
+        draft: "",
+        modelConfigId: harness.defaultModelConfigId,
+        webSearchEnabled: false
+      };
+    }
+    const navigation = new module.WorkspaceLeafNavigation(
+      harness.app,
+      harness.store,
+      harness.runtime,
+      () => harness.defaultModelConfigId,
+      () => setting
+    );
+    await navigation.openNewChatTab({ reuseHomepage: homepage, ...options });
+    return focusCalls;
+  }
+
+  assert.equal(
+    await run({ setting: true }),
+    1,
+    "setting on should focus the newly created chat tab"
+  );
+  assert.equal(
+    await run({ setting: false }),
+    0,
+    "setting off should leave the newly created chat tab unfocused"
+  );
+  assert.equal(
+    await run({ setting: false, options: { focusComposer: true } }),
+    1,
+    "an explicit focus request should still win when the setting is off"
+  );
+  assert.equal(
+    await run({ setting: true, options: { focusComposer: false } }),
+    0,
+    "an explicit no-focus request should still win when the setting is on"
+  );
+  assert.equal(
+    await run({ setting: false, homepage: true }),
+    0,
+    "setting off should also leave a reused homepage unfocused"
+  );
+  assert.equal(
+    await run({ setting: true, homepage: true }),
+    1,
+    "setting on should focus a reused homepage"
+  );
+}
+
+
 async function assertOpenConversationWithoutTargetLeafPreservesMode(module) {
   const harness = createHarness({
     webSearchEnabled: false
@@ -352,6 +414,7 @@ function createNativeNewTabHarness({ homepageExists, homepageActive }) {
   const leafNavigation = {
     getHomepageLeaf: () => currentHomepageLeaf,
     getActiveChatLeaf: () => workspace.activeLeaf === homepageLeaf ? homepageLeaf : null,
+    shouldFocusComposerOnNewTab: () => true,
     openNewChatTab: async () => {
       // 与现役 openNewChatTab 同义：已有主页只聚焦，没有才创建。
       if (currentHomepageLeaf) {
@@ -480,6 +543,7 @@ async function assertNativeEmptyLeafFallbackUsesHomepageTakeover(module) {
       getHomepageLeaf: () => homepageLeaf,
       getActiveChatLeaf: () => app.workspace.activeLeaf === homepageLeaf ? homepageLeaf : null,
       getMostRecentRootLeaf: () => currentRootLeaf,
+      shouldFocusComposerOnNewTab: () => true,
       openNewChatTab: async () => {
         homepageFocusCount += 1;
         currentRootLeaf = homepageLeaf;
@@ -525,10 +589,55 @@ async function assertNativeEmptyLeafFallbackUsesHomepageTakeover(module) {
   assert.equal(fileNavigation.candidateLeaf.getViewState().type, "markdown", "file navigation should keep ownership of the new leaf");
 }
 
+async function assertNativeEmptyLeafMountHonorsFocusSetting(module) {
+  async function run(setting) {
+    const rootSplit = {};
+    const candidateLeaf = createFallbackLeaf("candidate", rootSplit);
+    let mountedOptions = null;
+    const app = {
+      workspace: {
+        activeLeaf: candidateLeaf,
+        rootSplit,
+        getMostRecentLeaf: () => candidateLeaf
+      },
+      commands: { commands: {} }
+    };
+    const leafNavigation = {
+      getHomepageLeaf: () => null,
+      getMostRecentRootLeaf: () => candidateLeaf,
+      shouldFocusComposerOnNewTab: () => setting,
+      mountFreshChatLeaf: async (_leaf, options) => {
+        mountedOptions = options;
+      }
+    };
+    const takeover = new module.WorkspaceNativeNewTabTakeover(app, leafNavigation);
+    const restore = takeover.install();
+    try {
+      takeover.scheduleRecovery();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      restore();
+    }
+    return mountedOptions;
+  }
+
+  assert.equal(
+    (await run(true)).focusComposer,
+    true,
+    "the empty-leaf recovery mount should focus the composer when the setting is on"
+  );
+  assert.equal(
+    (await run(false)).focusComposer,
+    false,
+    "the empty-leaf recovery mount should not focus the composer when the setting is off"
+  );
+}
+
 async function main() {
   try {
     const module = await loadBundledModule("src/workspace/workspace-leaf-navigation.ts");
     await assertOpenNewChatTabPreservesMode(module);
+    await assertNewTabFocusFollowsSettingAndExplicitOverride(module);
     await assertOpenConversationWithoutTargetLeafPreservesMode(module);
     await assertOpenConversationOnExistingLeafQueuesReveal(module);
     await assertResetFreshConversationKeepsMode(module);
@@ -538,6 +647,7 @@ async function main() {
     await assertNativeNewTabAlwaysLandsOnHomepage(takeoverModule);
     await assertRapidNewTabActionsAreSerialized(takeoverModule);
     await assertNativeEmptyLeafFallbackUsesHomepageTakeover(takeoverModule);
+    await assertNativeEmptyLeafMountHonorsFocusSetting(takeoverModule);
     console.log("chat leaf navigation logic test passed");
   } finally {
     for (const tempDir of tempDirs) {

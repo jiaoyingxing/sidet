@@ -2972,6 +2972,17 @@ body.is-mobile .sidet-inline-menu {
   transform: none !important;
 }
 
+/* 编辑态图标边框：原生 dashed，线宽 1.75px 让线段比「添加」槽的 1px 虚线
+   略长；边框色 --text-faint 在整体 0.5 透明度下仍能看清。底色、尺寸、
+   圆角与压暗都不动。 */
+.sidet-home-command-grid.is-home-move-mode
+  .sidet-home-command-item:not(.sidet-home-command-add)
+  .sidet-home-command {
+  border-style: dashed !important;
+  border-width: 1.75px !important;
+  border-color: var(--text-faint) !important;
+}
+
 /* 「添加」不参与排序：移动模式下收起，退出后原位回来。 */
 .sidet-home-command-grid.is-home-move-mode .sidet-home-command-add {
   visibility: hidden;
@@ -2985,14 +2996,28 @@ body.is-mobile .sidet-inline-menu {
   display: none;
 }
 
-/* 落点空槽：与图标同格，虚线圈出吸附位置。 */
+/* 落点只画图标大小的虚拟块：54×54、17px 圆角、主色淡底 + 主色虚线边框，
+   没有符号；线段节奏与编辑态图标一致（1.75px dashed），边框色用主色以匹配
+   填充色。名字区域留空；占位元素本身仍占满整格，保证邻居挤出与行高。 */
 .sidet-home-command-placeholder {
+  position: relative;
   box-sizing: border-box;
-  border: 1px dashed
+  pointer-events: none;
+}
+
+.sidet-home-command-placeholder::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  box-sizing: border-box;
+  width: 54px;
+  height: 54px;
+  transform: translateX(-50%);
+  border: 1.75px dashed
     color-mix(in srgb, var(--interactive-accent) 62%, var(--background-modifier-border));
   border-radius: 17px;
   background: color-mix(in srgb, var(--interactive-accent) 7%, transparent);
-  pointer-events: none;
   transition: border-color 120ms ease-out;
 }
 

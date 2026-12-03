@@ -165,6 +165,31 @@ function assertMoveRuntime(module) {
   assert.equal(events.length, 1, "leaving move mode must commit exactly once");
   assert.deepEqual(events[0], ["sidet:two", "sidet:one"], "the add slot must never enter the order");
 
+  // 手机空白点按退出：触摸按下只记候选，抬手没滑动才退出；
+  // 手指滑动（想滚主页）不能把移动模式一起结束掉。
+  runtime.enter(rootEl, gridEl);
+  rootEl.dispatch("pointerdown", {
+    pointerType: "touch",
+    pointerId: 7,
+    clientX: 5,
+    clientY: 5,
+    target: null
+  });
+  assert.equal(runtime.isMoveMode(), true, "a touch press on blank must wait for pointerup");
+  rootEl.dispatch("pointermove", { pointerId: 7, clientX: 24, clientY: 5 });
+  rootEl.dispatch("pointerup", { pointerId: 7, clientX: 24, clientY: 5 });
+  assert.equal(runtime.isMoveMode(), true, "a swipe on blank must not exit move mode");
+
+  rootEl.dispatch("pointerdown", {
+    pointerType: "touch",
+    pointerId: 8,
+    clientX: 5,
+    clientY: 5,
+    target: null
+  });
+  rootEl.dispatch("pointerup", { pointerId: 8, clientX: 7, clientY: 6 });
+  assert.equal(runtime.isMoveMode(), false, "a tap on blank must exit move mode on touch");
+
   runtime.dispose();
   assert.equal(addSlot.parentElement, gridEl);
 }
@@ -286,6 +311,13 @@ function assertEditorAndSettingsContract() {
     /\.sidet-home-command-grid\.is-home-move-mode\s*\{/,
     "move mode must not wrap the whole grid in a decorative frame"
   );
+  // 编辑态图标边框：原生 dashed，线宽 1.75px 让线段比「添加」槽稍长，
+  // 边框色提到 --text-faint，0.5 压暗下仍可辨。
+  assert.match(
+    css,
+    /\.sidet-home-command-item:not\(\.sidet-home-command-add\)[\s\S]*?\.sidet-home-command\s*\{[^}]*border-style:\s*dashed[^;]*;[^}]*border-width:\s*1\.75px[^;]*;[^}]*border-color:\s*var\(--text-faint\)/s,
+    "move mode must render a slightly longer, readable dashed icon border"
+  );
   // 「添加」不参与排序：移动模式下收起，退出后原位回来。
   assert.match(
     css,
@@ -295,7 +327,7 @@ function assertEditorAndSettingsContract() {
   // 「挤开」效果：被拖走的图标不再占格，占位符顶替它，周围图标跟着重排。
   const moveSourceBlock = css.slice(
     css.indexOf(".sidet-home-command-item.is-move-source"),
-    css.indexOf(".sidet-home-command-placeholder")
+    css.indexOf(".sidet-home-command-placeholder {")
   );
   assert.match(
     moveSourceBlock,
@@ -352,10 +384,10 @@ function assertEditorAndSettingsContract() {
     "commands that already carry their source must not repeat it"
   );
 
-  // 设置页：主页页退场，URL 启动保留。
+  // 设置页：主页页退场，URL 启动保留在「启动」页内。
   assert.doesNotMatch(settingsTabSource, /SETTINGS_ROOT_PAGE\.home/);
   assert.doesNotMatch(settingsTabSource, /主页快捷方式/);
-  assert.match(settingsTabSource, /name:\s*SETTINGS_ROOT_PAGE\.url/);
+  assert.match(settingsTabSource, /name:\s*SETTINGS_ROOT_PAGE\.startup/);
   assert.doesNotMatch(urlSectionSource, /homePinnedCommands/);
   assert.match(urlSectionSource, /URL_LAUNCHER_LIMIT/);
 }

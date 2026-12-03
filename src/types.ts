@@ -228,6 +228,8 @@ export interface DialogPluginSettings {
   modelConfigs: ModelConfigRecord[];
   defaultModelConfigId: string | null;
   webSearchMode: WebSearchMode;
+  /** 新建标签页 / 新建对话后是否自动把光标放进输入框；默认关（手机端因此默认不弹键盘）。 */
+  focusComposerOnNewTab: boolean;
   exportFolder: string;
   homePinnedCommands: HomePinnedCommandSetting[];
   urlLaunchers: UrlLauncherSetting[];

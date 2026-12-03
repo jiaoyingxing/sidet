@@ -803,8 +803,8 @@ function assertSingleComposerHomeStateProtection() {
   );
   assert.match(
     settingsTabSource,
-    /name:\s*SETTINGS_ROOT_PAGE\.url/,
-    "URL launcher settings must survive the home page retirement"
+    /name:\s*SETTINGS_ROOT_PAGE\.startup/,
+    "URL launcher settings must survive the home page retirement inside the startup page"
   );
   const rootIconsSource = readFileSync(
     path.join(rootDir, "src", "settings", "settings-root-icons.ts"),
@@ -853,8 +853,18 @@ function assertSingleComposerHomeStateProtection() {
   );
   assert.match(
     css,
-    /\.sidet-home-command-placeholder\s*\{[^}]*dashed/,
-    "move mode must show a dashed drop slot"
+    /\.sidet-home-command-placeholder::before\s*\{[^}]*width:\s*54px;[^}]*height:\s*54px;/s,
+    "the drop slot must be icon-sized"
+  );
+  assert.match(
+    css,
+    /\.sidet-home-command-placeholder::before\s*\{[^}]*border:\s*1\.75px\s+dashed[^;]*color-mix\(in srgb,\s*var\(--interactive-accent\)/s,
+    "the drop slot must use a colored dashed border at the shared width"
+  );
+  assert.doesNotMatch(
+    css,
+    /\.sidet-home-command-placeholder\s*\{[^}]*border:/s,
+    "the drop slot must not outline the whole grid cell"
   );
   assert.doesNotMatch(
     chatViewSource,

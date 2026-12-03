@@ -123,6 +123,7 @@ export class DialogSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.addClass("sidet-settings");
 
+    this.renderStartupBehaviorGroup(containerEl);
     this.urlLauncherSection.render(containerEl);
     this.providerSectionEl = containerEl.createDiv();
     this.renderProviderSection();
@@ -135,8 +136,9 @@ export class DialogSettingTab extends PluginSettingTab {
    * 声明式设置定义（Obsidian ≥1.13；d.ts 1.13.1：`getSettingDefinitions`／
    * `update()`／`settingItems` 均为 @since 1.13.0，与本仓声明式可用门一致）。
    *
-   * 五子页：URL 启动 / 模型服务｜数据导出 / 关于 / 使用须知（2026-12-01 起
-   * 「主页」页退场：快捷方式的增删改与排序回到主页自身）。动态主体采用
+   * 五子页：启动 / 模型服务｜数据导出 / 关于 / 使用须知（2026-12-01 起
+   * 「主页」页退场：快捷方式的增删改与排序回到主页自身）。「启动」页顶部是
+   * 新标签聚焦开关，下面才是 URL 启动区（独立外层标题）。动态主体采用
    * 「单行承载列表」（`items`＋render 回调），数据导出、关于与使用须知纯正文
    * 行直接声明（进设置搜索索引）；关于页作者行带联系方式钮走 render。
    * <1.13 回落 display() 保持平铺形态（多一段「使用须知」组）。
@@ -148,21 +150,39 @@ export class DialogSettingTab extends PluginSettingTab {
     // 关于页三行同型：产品行 desc 为「版本 x.y.z」，作者行带
     // GitHub／小红书图标钮。
     return [
-      // 根级＝两级分组（2+3）：URL 启动／模型服务一组，数据导出／关于／
+      // 根级＝两级分组（2+3）：启动／模型服务一组，数据导出／关于／
       // 使用须知一组；组对象不带 name/desc，仅承载间隔分档。
       {
         type: "group",
         items: [
           {
             type: "page",
-            name: SETTINGS_ROOT_PAGE.url,
-            desc: "obsidian:// 启动链接与内置入口。",
+            name: SETTINGS_ROOT_PAGE.startup,
+            desc: "新标签聚焦行为与 obsidian:// 启动链接。",
             items: [
+              // 顶部开关不带分组标题；外层 group 只提供卡片形态。
               {
-                name: "URL 启动入口",
-                desc: this.urlLauncherSection.getUrlLauncherDescription(),
-                render: (setting) =>
-                  this.urlLauncherSection.configureUrlLauncherRow(setting),
+                type: "group",
+                items: [
+                  {
+                    name: "新标签自动聚焦输入框",
+                    desc: "关闭后停在主页图标界面，手机端不会自动弹出键盘。",
+                    render: (setting) =>
+                      this.configureNewTabFocusRow(setting),
+                  },
+                ],
+              },
+              {
+                type: "group",
+                heading: "URL 启动",
+                items: [
+                  {
+                    name: "URL 启动入口",
+                    desc: this.urlLauncherSection.getUrlLauncherDescription(),
+                    render: (setting) =>
+                      this.urlLauncherSection.configureUrlLauncherRow(setting),
+                  },
+                ],
               },
             ],
           },
@@ -325,6 +345,27 @@ export class DialogSettingTab extends PluginSettingTab {
       this.secrets,
       () => this.renderProviderSection()
     );
+  }
+
+  /** 「启动」页顶部行为组：无标题卡片，与声明式启动页逐行同构。 */
+  private renderStartupBehaviorGroup(containerEl: HTMLElement): void {
+    const group = new SettingGroup(containerEl);
+    group.addSetting((setting) => this.configureNewTabFocusRow(setting));
+  }
+
+  /** 新标签聚焦开关（声明式启动页与 <1.13 回落路径共用）。 */
+  private configureNewTabFocusRow(setting: Setting): void {
+    setting
+      .setName("新标签自动聚焦输入框")
+      .setDesc("关闭后停在主页图标界面，手机端不会自动弹出键盘。")
+      .addToggle((toggle) => {
+        toggle
+          .setValue(this.plugin.settings.focusComposerOnNewTab)
+          .onChange(async (value) => {
+            this.plugin.settings.focusComposerOnNewTab = value;
+            await this.plugin.savePluginSettings();
+          });
+      });
   }
 
   /** 「关于」组：产品/作者/问题反馈三行，与声明式关于页逐行同构。 */

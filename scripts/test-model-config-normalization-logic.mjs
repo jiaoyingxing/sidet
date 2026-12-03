@@ -103,6 +103,12 @@ async function main() {
   assert.equal(normalizeSettings({ webSearchMode: "bogus" }).webSearchMode, "auto");
   assert.equal(normalizeSettings({ webSearchMode: "on" }).webSearchMode, "auto", "旧版 on 应迁移为自动联网");
 
+  // 新标签聚焦开关：旧配置缺省按关迁移，显式开启必须保留，非法值回落默认。
+  assert.equal(normalizeSettings({}).focusComposerOnNewTab, false, "缺省应默认不聚焦新标签");
+  assert.equal(normalizeSettings({ focusComposerOnNewTab: true }).focusComposerOnNewTab, true);
+  assert.equal(normalizeSettings({ focusComposerOnNewTab: false }).focusComposerOnNewTab, false);
+  assert.equal(normalizeSettings({ focusComposerOnNewTab: "bogus" }).focusComposerOnNewTab, false);
+
   console.log("model config normalization logic: ok");
 }
 

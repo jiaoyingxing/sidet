@@ -15,6 +15,8 @@ interface HomeCommandMoveRuntimeOptions {
 }
 
 const DRAG_THRESHOLD = 6;
+/** 触摸点空白退出允许的滑动距离：超过就按滚动 / 拖动处理，不算一次点按。 */
+const BLANK_TAP_SLOP = 10;
 
 /** 量一个元素的矩形；量不到（未布局 / 已卸载）时返回全零。 */
 function readRect(el: HTMLElement): HomeCommandRect {
@@ -33,7 +35,8 @@ function readRect(el: HTMLElement): HomeCommandRect {
  *
  * - 进入：整页变淡，图标换成可拖动；版面上出现一格虚线空槽，表示松手后的落点。
  * - 拖动：按住任一图标抬起一枚浮层，空槽实时吸附到最近的插入位。
- * - 退出：点空白、按 Esc 或点末尾「添加」槽位；退出时落一次顺序。
+ * - 退出：点空白（鼠标按下即退出，触摸抬手未滑动才退出）、按 Esc 或点末尾
+ *   「添加」槽位；退出时落一次顺序。
  *
  * 只改展示顺序（`homePinnedCommands` 数组），不改命令 ID、图标覆盖或执行语义。
  * 拖拽期间不接管滚动：主页网格最多 12 格，F 三行内可见。
@@ -52,6 +55,12 @@ export class HomeCommandMoveRuntime {
   private dragRect = { width: 0, height: 0 };
   private grabOffset: HomeCommandPoint = { x: 0, y: 0 };
   private outsidePointerBound = false;
+  /** 触摸在空白处按下后的候选点按；抬手未滑动才退出移动模式。 */
+  private pendingBlankTap: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+  } | null = null;
 
   constructor(private readonly options: HomeCommandMoveRuntimeOptions) {}
 
@@ -63,6 +72,9 @@ export class HomeCommandMoveRuntime {
     this.rootEl = rootEl;
     this.gridEl = gridEl;
     rootEl.addEventListener("pointerdown", this.handleRootPointerDown, { capture: true });
+    rootEl.addEventListener("pointermove", this.handleRootPointerMove, { capture: true });
+    rootEl.addEventListener("pointerup", this.handleRootPointerUp, { capture: true });
+    rootEl.addEventListener("pointercancel", this.handleRootPointerCancel, { capture: true });
     rootEl.addEventListener("keydown", this.handleKeyDown);
     for (const itemEl of this.options.getItemEls()) {
       itemEl.addEventListener("pointerdown", this.handleItemPointerDown);
@@ -73,6 +85,9 @@ export class HomeCommandMoveRuntime {
   dispose(): void {
     this.exit({ commit: false });
     this.rootEl?.removeEventListener("pointerdown", this.handleRootPointerDown, { capture: true });
+    this.rootEl?.removeEventListener("pointermove", this.handleRootPointerMove, { capture: true });
+    this.rootEl?.removeEventListener("pointerup", this.handleRootPointerUp, { capture: true });
+    this.rootEl?.removeEventListener("pointercancel", this.handleRootPointerCancel, { capture: true });
     this.rootEl?.removeEventListener("keydown", this.handleKeyDown);
     for (const itemEl of this.options.getItemEls()) {
       itemEl.removeEventListener("pointerdown", this.handleItemPointerDown);
@@ -86,6 +101,7 @@ export class HomeCommandMoveRuntime {
       return;
     }
     this.moveMode = true;
+    this.pendingBlankTap = null;
     rootEl.addClass("is-home-move-mode");
     gridEl.addClass("is-home-move-mode");
     new Notice("拖动图标调整顺序，点空白处结束。", 2600);
@@ -100,6 +116,7 @@ export class HomeCommandMoveRuntime {
       return;
     }
     this.finishDrag(false);
+    this.pendingBlankTap = null;
     this.moveMode = false;
     this.rootEl?.removeClass("is-home-move-mode");
     this.gridEl?.removeClass("is-home-move-mode");
@@ -121,20 +138,61 @@ export class HomeCommandMoveRuntime {
   }
 
   private handleRootPointerDown = (event: PointerEvent): void => {
-    if (!this.moveMode || event.pointerType !== "mouse") {
+    if (!this.moveMode) {
       return;
     }
-    // 桌面空白处按下即退出；点在图标上由图标自己的处理链接管。
-    if (event.button !== 0) {
+    const target = event.target as HTMLElement | null;
+    // 图标与「添加」槽位有自己的处理链：图标进入拖动，「添加」在移动模式里隐藏。
+    if (target?.closest(".sidet-home-command-item")) {
       return;
     }
-    if ((event.target as HTMLElement | null)?.closest(".sidet-home-command-item")) {
+    if (target?.closest(".sidet-home-command-add")) {
       return;
     }
-    if ((event.target as HTMLElement | null)?.closest(".sidet-home-command-add")) {
+    if (event.pointerType === "mouse") {
+      // 桌面空白处按下即退出。
+      if (event.button === 0) {
+        this.exit();
+      }
       return;
     }
+    // 触摸 / 触控笔不能按下就退：那会把「想滚动主页」也当成结束移动。
+    // 先记候选，抬手时没超过点按容差才退出；滑动由 pointercancel 或下面的
+    // move 处理取消。
+    this.pendingBlankTap = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY
+    };
+  };
+
+  private handleRootPointerMove = (event: PointerEvent): void => {
+    const pending = this.pendingBlankTap;
+    if (!pending || event.pointerId !== pending.pointerId) {
+      return;
+    }
+    if (
+      Math.abs(event.clientX - pending.startX) > BLANK_TAP_SLOP
+      || Math.abs(event.clientY - pending.startY) > BLANK_TAP_SLOP
+    ) {
+      this.pendingBlankTap = null;
+    }
+  };
+
+  private handleRootPointerUp = (event: PointerEvent): void => {
+    const pending = this.pendingBlankTap;
+    if (!pending || event.pointerId !== pending.pointerId) {
+      return;
+    }
+    this.pendingBlankTap = null;
+    // 触摸点空白退出。桌面已在 pointerdown 退出，这里不会命中。
     this.exit();
+  };
+
+  private handleRootPointerCancel = (event: PointerEvent): void => {
+    if (this.pendingBlankTap?.pointerId === event.pointerId) {
+      this.pendingBlankTap = null;
+    }
   };
 
   private handleOutsidePointerDown = (event: PointerEvent): void => {

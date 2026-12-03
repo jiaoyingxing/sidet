@@ -30,7 +30,7 @@ const BUILT_IN_URL_LAUNCHERS: readonly BuiltInUrlLauncher[] = [
 ];
 
 /**
- * 设置页「URL 启动」页。
+ * 设置页「启动」页的 URL 启动区。
  *
  * 2026-12-01 起主页接管了快捷方式的增删改与排序，设置页只保留 URL 启动：
  * 内置两条只读链接 + 自定义槽位（与主页图标同一份命令选择器）。
@@ -51,7 +51,7 @@ export class UrlLauncherSection {
     group.addSetting((setting) => this.configureUrlLauncherRow(setting));
   }
 
-  /** 行配置：display() 组路径与声明式子页「URL 启动」页 render 回调共用。 */
+  /** 行配置：display() 组路径与声明式「启动」页 URL 分组 render 回调共用。 */
   configureUrlLauncherRow(setting: Setting): void {
     this.urlLauncherSetting = setting;
     setting
@@ -73,7 +73,7 @@ export class UrlLauncherSection {
     this.renderUrlLauncherListContents(listEl);
   }
 
-  /** 页入口 desc（声明式「URL 启动」页 def 读取；页内行挂载后仍由 refresh 保持一致）。 */
+  /** 页入口 desc（声明式「启动」页 URL 分组 def 读取；页内行挂载后仍由 refresh 保持一致）。 */
   getUrlLauncherDescription(): string {
     return `内置 2 条；已设置 ${this.plugin.settings.urlLaunchers.length} / ${URL_LAUNCHER_LIMIT} 条自定义入口。`;
   }

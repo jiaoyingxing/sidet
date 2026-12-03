@@ -15,7 +15,8 @@ const EMPTY_VIEW_TYPE = "empty";
  * 原生新标签入口统一落在 Sidet 主页（2026-11-30 用户拍板：主页替代宿主空白页）。
  *
  * 宿主顶部 `+`、`workspace:new-tab`（文件菜单 / 快捷键 / 手机底部与标签切换器 `+`）
- * 全部汇到同一个主页入口：没有主页就创建，已有主页就聚焦它并把光标放进输入框。
+ * 全部汇到同一个主页入口：没有主页就创建，已有主页就聚焦它；是否把光标放进输入框
+ * 由设置「新标签自动聚焦输入框」决定（默认关）。
  * 不再放行宿主原生空白页；打开文件时宿主会让当前叶子短暂经过 `empty`，那条豁免保留。
  */
 export class WorkspaceNativeNewTabTakeover {
@@ -96,7 +97,8 @@ export class WorkspaceNativeNewTabTakeover {
 
     await this.leafNavigation.mountFreshChatLeaf(candidateLeaf, {
       activate: true,
-      focusComposer: true
+      // 这条 pre-paint 恢复链也是宿主新标签入口，必须与 openNewChatTab 听同一个设置。
+      focusComposer: this.leafNavigation.shouldFocusComposerOnNewTab()
     });
   }
 
@@ -163,7 +165,8 @@ export class WorkspaceNativeNewTabTakeover {
 
     return this.leafNavigation.mountFreshChatLeaf(leaf, {
       activate: true,
-      focusComposer: true
+      // 宿主 `+` 先造 empty leaf 时的就地挂载同样听新标签聚焦设置。
+      focusComposer: this.leafNavigation.shouldFocusComposerOnNewTab()
     });
   }
 

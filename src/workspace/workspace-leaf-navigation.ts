@@ -25,8 +25,15 @@ export class WorkspaceLeafNavigation {
     private readonly app: App,
     private readonly store: ConversationStore,
     private readonly runtime: ChatLeafRuntime,
-    private readonly getDefaultModelConfigId: () => string | null
+    private readonly getDefaultModelConfigId: () => string | null,
+    // 设置读取器；默认 false 与产品默认一致，只服务不接设置的测试替身。
+    private readonly getFocusComposerOnNewTab: () => boolean = () => false
   ) {}
+
+  /** 新建标签 / 新建对话的默认聚焦值；显式传入 focusComposer 的入口（URI、导入等）不受影响。 */
+  shouldFocusComposerOnNewTab(): boolean {
+    return this.getFocusComposerOnNewTab();
+  }
 
   getActiveConversationId(): string | null {
     const chatLeaf = this.getNavigationChatLeaf();
@@ -80,12 +87,15 @@ export class WorkspaceLeafNavigation {
   }
 
   async openNewChatTab(options: { focusComposer?: boolean; reuseHomepage?: boolean } = {}): Promise<WorkspaceLeaf> {
+    // 未显式指定时听设置：宿主新标签、命令面板「新建对话」与对话列表「+」都走这里；
+    // URI / 导入等显式动作仍传入自己的值，不受设置影响。
+    const focusComposer = options.focusComposer ?? this.shouldFocusComposerOnNewTab();
     const homepageLeaf = options.reuseHomepage === false ? null : this.getHomepageLeaf();
     if (homepageLeaf) {
       await this.syncExistingChatLeaf(homepageLeaf);
       await this.presentChatLeaf(homepageLeaf, {
         activate: true,
-        focusComposer: options.focusComposer ?? true
+        focusComposer
       });
       return homepageLeaf;
     }
@@ -97,7 +107,7 @@ export class WorkspaceLeafNavigation {
 
     await this.mountChatLeaf(leaf, createFreshChatLeafState(this.getModeStateSeed(), this.getDefaultModelConfigId()), {
       activate: true,
-      focusComposer: options.focusComposer ?? true
+      focusComposer
     });
     return leaf;
   }

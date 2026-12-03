@@ -21,7 +21,7 @@ export const SETTINGS_TAB_ICON = "bot-message-square";
  *  改文案只改这里才不会漂移）。「主页」页已于 2026-12-01 退场（快捷方式
  *  管理回到主页自身），这里同步移除，避免图标装饰挂在不再存在的行上。 */
 export const SETTINGS_ROOT_PAGE = {
-  url: "URL 启动",
+  startup: "启动",
   model: "模型服务",
   data: "数据导出",
   about: "关于",
@@ -30,12 +30,12 @@ export const SETTINGS_ROOT_PAGE = {
 
 /**
  * 根级导航行图标：页名（SETTINGS_ROOT_PAGE 的值）→ lucide 裸 id。
- * URL 启动=`link`（它也是 URL 行内「复制链接」动作图的 id，两层级有意同形）；
+ * 启动=`play`（页面同时承载新标签聚焦开关与 obsidian:// 启动链接；三角比电源符号轻）；
  * 模型服务=`atom`；数据导出=`download`；关于=`info`；使用须知=`scroll-text`。
- * 五值互不重复，均经宿主 1.14.4 图标注册表核对存在。
+ * 五值互不重复，均可在宿主图标注册表取到。
  */
 export const SETTINGS_ROOT_ICON_BY_PAGE = {
-  [SETTINGS_ROOT_PAGE.url]: "link",
+  [SETTINGS_ROOT_PAGE.startup]: "play",
   [SETTINGS_ROOT_PAGE.model]: "atom",
   [SETTINGS_ROOT_PAGE.data]: "download",
   [SETTINGS_ROOT_PAGE.about]: "info",
