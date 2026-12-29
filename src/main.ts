@@ -47,6 +47,11 @@ import {
   MOBILE_INPUT_PROBE_BUILD,
   serializeMobileInputProbe
 } from "./workspace/chat-view-mobile-input-probe";
+import {
+  getMobileNativeKeyboardButtonGuardDiagnostics,
+  installMobileNativeKeyboardButtonGuard,
+  MOBILE_NATIVE_KEYBOARD_BUTTON_GUARD_BUILD
+} from "./workspace/mobile-native-keyboard-button-guard";
 
 const SIDET_STAR_OUTLINE_ICON_ID = "sidet-star-outline";
 const SIDET_STAR_FILLED_ICON_ID = "sidet-star-filled";
@@ -114,6 +119,13 @@ export default class SidetPlugin extends Plugin {
     }
     if (Platform.isIosApp && typeof document !== "undefined") {
       document.body.classList.add(SIDET_IOS_CLASS);
+    }
+    if (typeof document !== "undefined") {
+      this.register(
+        installMobileNativeKeyboardButtonGuard(this.app, document, {
+          isIos: Platform.isIosApp
+        })
+      );
     }
     this.registerSidetIcons();
     const rawData: unknown = await this.loadData();
@@ -353,11 +365,20 @@ export default class SidetPlugin extends Plugin {
     const report = [
       serializeIosKeyboardPhaseDiagnostics(),
       "",
-      serializeMobileHomeLifecycleDiagnostics()
+      serializeMobileHomeLifecycleDiagnostics(),
+      "",
+      JSON.stringify(
+        {
+          build: MOBILE_NATIVE_KEYBOARD_BUTTON_GUARD_BUILD,
+          nativeKeyboardGuard: getMobileNativeKeyboardButtonGuardDiagnostics()
+        },
+        null,
+        2
+      )
     ].join("\n");
     await this.copyDiagnosticText(
       report,
-      `已复制 iPhone 输入诊断（${MOBILE_HOME_LIFECYCLE_DIAGNOSTIC_BUILD} / ${IOS_KEYBOARD_PHASE_DIAGNOSTIC_BUILD}）。`,
+      `已复制 iPhone 输入诊断（${MOBILE_HOME_LIFECYCLE_DIAGNOSTIC_BUILD} / ${IOS_KEYBOARD_PHASE_DIAGNOSTIC_BUILD} / ${MOBILE_NATIVE_KEYBOARD_BUTTON_GUARD_BUILD}）。`,
       "复制 iPhone 键盘相位诊断失败。"
     );
   }

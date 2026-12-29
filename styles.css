@@ -4496,3 +4496,25 @@ body.is-phone .sidet-settings-root-icon {
 .sidet-settings-about-contact-setting .setting-item-control > .sidet-settings-about-contact-button--xiaohongshu svg {
   color: #e62e43;
 }
+
+/* Obsidian 1.16.2 关闭原生界面时，手机编辑工具栏仍会生成一个只含「收起键盘」
+   按钮的 DOM 容器（.mobile-toolbar-floating-options）。它与原生工具栏走不同
+   路径；仅在 Sidet 输入框聚焦时由 guard 给 body 加这个类，避免 X 盖住发送键。
+   正常笔记编辑器不挂类，X 原样保留。 */
+body.sidet-host-keyboard-button-hidden .mobile-toolbar-floating-options {
+  display: none;
+}
+
+/* iOS Native interface 的键盘收起 X 由原生层独立绘制，插件删不掉它；
+   保留 X 原样，只在 Sidet 输入框聚焦时给 composer / 弹窗底栏右侧让出原按钮
+   占用的宽度，避免它盖住发送键。 */
+body.has-native-chrome.sidet-ios-native-keyboard-button-clearance
+  .sidet-chat-view.is-phone-layout.is-mobile-runtime
+  .sidet-composer {
+  padding-right: 60px;
+}
+
+body.has-native-chrome.sidet-ios-native-keyboard-button-clearance
+  .sidet-composer-modal-footer {
+  padding-right: 52px;
+}

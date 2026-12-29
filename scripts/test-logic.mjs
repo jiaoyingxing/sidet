@@ -55,7 +55,8 @@ const scriptPaths = [
   path.join(rootDir, "scripts", "test-model-config-normalization-logic.mjs"),
   path.join(rootDir, "scripts", "test-keyboard-inset-geometry-logic.mjs"),
   path.join(rootDir, "scripts", "test-model-connectivity-logic.mjs"),
-  path.join(rootDir, "scripts", "test-modal-contract-logic.mjs")
+  path.join(rootDir, "scripts", "test-modal-contract-logic.mjs"),
+  path.join(rootDir, "scripts", "test-mobile-native-keyboard-button-logic.mjs")
 ];
 
 for (const scriptPath of scriptPaths) {
